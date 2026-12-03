@@ -109,7 +109,7 @@ class Config:
     cf_tunnel: str = ""
     cf_zone: str = ""
     cf_api: str = CF_API
-    cf_attempts: int = 4
+    cf_retry_seconds: int = 600
     max_jobs: int = 5
 
     @classmethod
@@ -134,7 +134,7 @@ class Config:
             cf_tunnel=e.get("CF_TUNNEL_ID", ""),
             cf_zone=e.get("CF_ZONE_ID", ""),
             cf_api=e.get("CF_API_URL", CF_API).rstrip("/"),
-            cf_attempts=max(1, int(e.get("NOX_CF_ATTEMPTS", cls.cf_attempts))),
+            cf_retry_seconds=max(0, int(e.get("NOX_CF_RETRY_SECONDS", cls.cf_retry_seconds))),
             max_jobs=int(e.get("NOX_MAX_JOBS_PER_RUN", cls.max_jobs)),
         )
 
@@ -270,17 +270,18 @@ def drop_ingress(ingress: list[dict], host: str) -> tuple[list[dict], bool]:
     return rules, rules != [dict(r) for r in ingress]
 
 
-# pauses between attempts of a Cloudflare call (the last one repeats); with the 30 s read timeout four attempts
-# take at most about 2.5 minutes, far below the portal's job timeout
-CF_BACKOFF = (2.0, 5.0, 15.0)
+# pauses between attempts of a Cloudflare call (the last one repeats) until their sum would pass
+# cfg.cf_retry_seconds (NOX_CF_RETRY_SECONDS, default 10 min). With the 30 s read timeout per attempt the worst
+# case stays well below the portal's job timeout (NOX_JOB_TIMEOUT_MINUTES, 30).
+CF_BACKOFF = (2.0, 5.0, 15.0, 30.0, 60.0)
 
 
 class Cloudflare:
     """Remotely managed tunnel (dashboard config): GET/PUT /accounts/{a}/cfd_tunnel/{t}/configurations,
     DNS via /zones/{z}/dns_records. Token scopes: Account / Cloudflare Tunnel / Edit, Zone / DNS / Edit.
 
-    A transient failure (timeout, connection error, 429, 5xx) of an idempotent call is repeated up to
-    cfg.cf_attempts times: one slow answer from api.cloudflare.com must not fail a job whose instance is
+    A transient failure (timeout, connection error, 429, 5xx) of an idempotent call is repeated for up to
+    cfg.cf_retry_seconds of pauses: a slow or degraded api.cloudflare.com must not fail a job whose instance is
     already running. POST is not repeated here; ensure_dns re-checks the records before posting again."""
 
     def __init__(self, cfg: Config, http: HttpFn = http_json, sleep: Callable[[float], None] = time.sleep):
@@ -288,8 +289,9 @@ class Cloudflare:
 
     def _call(self, method: str, path: str, body: dict | None = None) -> dict:
         where = f"Cloudflare {method} {path.split('?')[0]}"
-        attempts = self.cfg.cf_attempts if method != "POST" else 1
-        for attempt in range(1, attempts + 1):
+        waited, attempt = 0.0, 0
+        while True:
+            attempt += 1
             try:
                 status, data = self.http(method, f"{self.cfg.cf_api}{path}",
                                          {"Authorization": f"Bearer {self.cfg.cf_token}"}, body)
@@ -298,12 +300,13 @@ class Cloudflare:
                 status, data, transient = 0, None, str(exc)
             if transient is None:
                 break
-            if attempt == attempts:
-                tries = f" ({attempts} attempts)" if attempts > 1 else ""
-                raise TransientError(f"{where}: {transient}{tries}")
             pause = CF_BACKOFF[min(attempt, len(CF_BACKOFF)) - 1]
-            log(f"{where}: {transient}; attempt {attempt}/{attempts}, retrying in {pause:.0f}s")
+            if method == "POST" or waited + pause > self.cfg.cf_retry_seconds:
+                tries = f" ({attempt} attempts in {waited:.0f}s)" if attempt > 1 else ""
+                raise TransientError(f"{where}: {transient}{tries}")
+            log(f"{where}: {transient}; attempt {attempt}, retrying in {pause:.0f}s")
             self.sleep(pause)
+            waited += pause
         if not data or not data.get("success", False) or status >= 300:
             errors = (data or {}).get("errors") or []
             detail = "; ".join(f"{e.get('code')}: {e.get('message')}" for e in errors if isinstance(e, dict))

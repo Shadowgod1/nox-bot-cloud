@@ -432,16 +432,17 @@ def test_cloudflare_read_timeout_is_retried(env):
 def test_cloudflare_persistent_timeout_fails_and_keeps_the_instance(env):
     cfg, clients = env
     http = FakeHttp(jobs=[create_job()])
-    http.faults = [("GET", CONFIG_PATH, "timeout", False)] * cfg.cf_attempts
+    http.faults = [("GET", CONFIG_PATH, "timeout", False)] * 100
     runner = FakeIlerClient(clients)
     sleeps = []
     make(cfg, http, runner, sleeps=sleeps).run_once()
     err = http.reports[1]["error"]
-    assert http.reports[1]["ok"] is False and "timed out" in err and f"{cfg.cf_attempts} attempts" in err
-    assert len(sleeps) == cfg.cf_attempts - 1
+    # the pauses grow and stop within the budget (10 min by default; 2+5+15+30+60*9 = 592 s, 15 attempts)
+    assert sleeps[:6] == [2.0, 5.0, 15.0, 30.0, 60.0, 60.0] and sum(sleeps) <= cfg.cf_retry_seconds
+    assert http.reports[1]["ok"] is False and "timed out" in err and f"({len(sleeps) + 1} attempts in" in err
     # the instance stays: the staff retry continues it instead of installing again
     assert (clients / "acme" / ".env").is_file() and not any(c[2:3] == ["remove"] for c in runner.commands)
-    http.jobs = [create_job(job_id=2)]
+    http.faults, http.jobs = [], [create_job(job_id=2)]  # Cloudflare answers again
     make(cfg, http, runner).run_once()
     assert http.reports[2]["ok"] is True
 
@@ -754,3 +755,15 @@ def test_owner_env_and_redaction():
     assert env["ILER_OWNER_NAME"] == "A B C" and env["ILER_COMPANY"] == ""
     out = np.redact(f"ILER_OWNER_PASSWORD_HASH='{OWNER_HASH}' and {OWNER_HASH}")
     assert "c2FsdH" not in out and "aGFzaG" not in out
+
+
+def test_cloudflare_retry_budget_from_env(env):
+    cfg, clients = env
+    assert cfg.cf_retry_seconds == 600
+    cfg.cf_retry_seconds = 0  # NOX_CF_RETRY_SECONDS=0: no retries
+    http = FakeHttp(jobs=[create_job()])
+    http.faults = [("GET", CONFIG_PATH, 503, False)]
+    sleeps = []
+    make(cfg, http, FakeIlerClient(clients), sleeps=sleeps).run_once()
+    assert http.reports[1]["ok"] is False and sleeps == [] and "HTTP 503" in http.reports[1]["error"]
+    assert np.Config.from_env({"NOX_CF_RETRY_SECONDS": "120"}).cf_retry_seconds == 120
