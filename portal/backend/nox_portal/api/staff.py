@@ -17,7 +17,8 @@ from nox_portal.deps import (
 )
 from nox_portal.errors import ApiError
 from nox_portal.schemas import (
-    ApplicationDetail, ApplicationListItem, Approve, AuditOut, BotRow, BotsOverview, BotTotals, Credentials, Invoice, IssuedInvoice, IssueInvoice, JobOut,
+    ApplicationDetail, ApplicationListItem, Approve, AuditOut, BotRow, BotsOverview, BotStats, BotTotals, Credentials,
+    DayCoins, Funnel, Invoice, IssuedInvoice, IssueInvoice, JobOut,
     KeyIssued, KeyOut, LlmBalance, LocalAccount, LocalAccountCreated, MarkInvoicePaid, MarkPaid, Ok, OnlinePaymentOut,
     Reject, RemoveConfirm, StaffConfig, StaffMe, Status, TariffOut,
 )
@@ -117,8 +118,9 @@ async def get_bots():
     rows = await pool.fetch(
         "SELECT a.id, a.company, a.slug, a.status, a.tariff, a.admin_url, a.local_install, a.period_start,"
         "  coalesce(u.coins, 0) AS coins_30d, coalesce(u.n, 0) AS requests_30d,"
-        "  (SELECT max(created_at) FROM llm_usage l WHERE l.account_id = a.id) AS last_used_at"
-        " FROM accounts a LEFT JOIN ("
+        "  (SELECT max(created_at) FROM llm_usage l WHERE l.account_id = a.id) AS last_used_at,"
+        "  to_jsonb(s) - 'account_id' AS stats"
+        " FROM accounts a LEFT JOIN bot_stats s ON s.account_id = a.id LEFT JOIN ("
         "   SELECT account_id, sum(coins) AS coins, count(*) AS n FROM llm_usage"
         "   WHERE created_at > now() - interval '30 days' GROUP BY account_id"
         " ) u ON u.account_id = a.id"
@@ -135,12 +137,54 @@ async def get_bots():
             spent=float(bal.spent) if bal else None, period_end=bal.period_end if bal else None,
             trial_end=bal.trial_end if bal else None, coins_30d=float(r["coins_30d"]),
             requests_30d=r["requests_30d"], last_used_at=r["last_used_at"],
+            stats=BotStats(**r["stats"]) if r["stats"] else None,
         ))
     bots.sort(key=lambda b: (-b.coins_30d, -(b.spent or 0), b.company.lower()))
     coins_30d = sum(Decimal(str(b.coins_30d)) for b in bots)
-    totals = BotTotals(bots=len(bots), active=sum(1 for b in bots if b.status == "active"),
-                       coins_30d=float(coins_30d), usd_30d=float((coins_30d * prices.COIN_USD).quantize(Decimal("0.01"))))
-    return BotsOverview(bots=bots, totals=totals)
+    stats = [b.stats for b in bots if b.stats]
+    totals = BotTotals(
+        bots=len(bots), active=sum(1 for b in bots if b.status == "active"), coins_30d=float(coins_30d),
+        usd_30d=float((coins_30d * prices.COIN_USD).quantize(Decimal("0.01"))),
+        wa_connected=sum(1 for s in stats if s.wa_status in WA_CONNECTED),
+        **{k: sum(getattr(s, k) for s in stats) for k in (
+            "conversations_30d", "msgs_in_30d", "msgs_bot_30d", "msgs_operator_30d", "bookings_30d", "needs_operator")},
+    )
+    return BotsOverview(bots=bots, totals=totals, daily=await _daily_coins(pool), funnel=await _funnel(pool))
+
+
+# WhatsApp linked (degraded: linked, but sends fail)
+WA_CONNECTED = ("open", "degraded")
+
+
+async def _daily_coins(pool, days: int = 30) -> list[DayCoins]:
+    """Coins of all bots per day (Asia/Almaty), the last `days` days including today, zeros filled in."""
+    rows = await pool.fetch(
+        "SELECT d::date AS day, coalesce(sum(u.coins), 0) AS coins"
+        " FROM generate_series((now() AT TIME ZONE 'Asia/Almaty')::date - ($1 - 1), (now() AT TIME ZONE 'Asia/Almaty')::date,"
+        "                      interval '1 day') d"
+        " LEFT JOIN llm_usage u ON (u.created_at AT TIME ZONE 'Asia/Almaty')::date = d::date"
+        "  AND u.created_at > now() - make_interval(days => $1 + 1)"
+        " GROUP BY d ORDER BY d",
+        days,
+    )
+    return [DayCoins(day=r["day"].isoformat(), coins=float(r["coins"])) for r in rows]
+
+
+async def _funnel(pool) -> Funnel:
+    row = await pool.fetchrow(
+        "SELECT count(*) AS registered,"
+        "  count(*) FILTER (WHERE a.email_verified_at IS NOT NULL) AS verified,"
+        "  count(*) FILTER (WHERE a.status NOT IN ('new', 'verified')) AS tariff_chosen,"
+        "  count(*) FILTER (WHERE EXISTS (SELECT 1 FROM jobs j WHERE j.account_id = a.id AND j.kind = 'create'"
+        "                                 AND j.status = 'done')) AS bot_created,"
+        "  count(*) FILTER (WHERE s.wa_status = ANY($1::text[]) OR s.wa_linked_at IS NOT NULL) AS wa_connected,"
+        "  count(*) FILTER (WHERE EXISTS (SELECT 1 FROM payments p WHERE p.account_id = a.id AND p.amount_kzt > 0))"
+        "    AS paid"
+        " FROM accounts a LEFT JOIN bot_stats s ON s.account_id = a.id"
+        " WHERE a.created_at > now() - interval '30 days' AND NOT a.local_install",
+        list(WA_CONNECTED),
+    )
+    return Funnel(**dict(row))
 
 
 @router.get("/api/staff/counts", dependencies=staff_only)
@@ -198,7 +242,9 @@ async def get_application(account_id: int):
         " ORDER BY created_at DESC, id DESC LIMIT 20", account_id)]
     data = dict(row)
     data.pop("period_start")
+    stats = await pool.fetchval("SELECT to_jsonb(s) - 'account_id' FROM bot_stats s WHERE account_id = $1", account_id)
     return ApplicationDetail(
+        stats=BotStats(**stats) if stats else None,
         **data, bot_host=f"{row['slug']}.{get_settings().instance_domain}",
         llm=await llm_balance(pool, account_id) if row["period_start"] else None, keys=keys,
         invoices=await billing.invoices_of(pool, account_id),

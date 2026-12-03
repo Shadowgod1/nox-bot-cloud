@@ -247,7 +247,7 @@ async def test_migration_0005_is_additive(tmp_path):
         assert await migrate(pool, new) == [], "applied once"
         # 0006: existing bots keep the setup link path (owner_preset false); 0007: existing staff stay admins
         await pool.execute("INSERT INTO staff(email, password_hash) VALUES ('ops@example.kz', 'x')")
-        assert await migrate(pool, MIGRATIONS_DIR) == ["0006_owner_preset.sql", "0007_staff_role.sql"]
+        assert await migrate(pool, MIGRATIONS_DIR) == ["0006_owner_preset.sql", "0007_staff_role.sql", "0008_bot_stats.sql"]
         assert await pool.fetchval("SELECT owner_preset FROM accounts") is False
         assert await pool.fetchval("SELECT role FROM staff") == "admin"
         assert await migrate(pool, MIGRATIONS_DIR) == [], "applied once"

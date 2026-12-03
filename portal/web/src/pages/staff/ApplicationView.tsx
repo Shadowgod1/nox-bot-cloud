@@ -5,6 +5,7 @@ import { api, formatDate, formatDay, FREE_CODE, money, type ApplicationDetail, t
 import { Shell } from '../../components/Shell'
 import { Alert, Button, Card, Field, Input, StatusBadge } from '../../components/ui'
 import { ApproveForm } from './ApproveForm'
+import { BotActivity } from './BotActivity'
 import { GatewayPanel, InvoicesPanel } from './GatewayPanel'
 import { IssueInvoiceForm } from './IssueInvoiceForm'
 import { useStaff } from './useStaff'
@@ -176,6 +177,12 @@ export function ApplicationView() {
                 </div>
               )}
             </Card>
+
+            {!app.local_install && ['active', 'suspended'].includes(app.status) && (
+              <Section title="WhatsApp и активность">
+                <BotActivity stats={app.stats} />
+              </Section>
+            )}
 
             {app.setup_help_requested_at && (
               <Section title="Помощь с настройкой">

@@ -44,7 +44,7 @@ export function Applications() {
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-[22px] font-extrabold tracking-tight text-ink">Заявки</h1>
         <Link to="/staff/bots" className="ml-auto text-[13.5px] font-semibold text-accent hover:text-accent-hover">
-          Боты и расход
+          Боты и статистика
         </Link>
         {staff?.role !== 'viewer' && (
           <Link to="/staff/local" className="text-[13.5px] font-semibold text-accent hover:text-accent-hover">

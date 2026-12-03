@@ -11,7 +11,7 @@ from nox_portal import jobs
 from nox_portal.config import get_settings
 from nox_portal.db import get_pool
 from nox_portal.errors import ApiError
-from nox_portal.schemas import ClaimedJob, JobResult, Ok
+from nox_portal.schemas import ClaimedJob, JobResult, Ok, StatsUpload
 from nox_portal.security import token_matches_sha256
 
 TOKEN_HEADER = "X-Nox-Provisioner-Token"
@@ -40,6 +40,26 @@ async def post_claim():
     return ClaimedJob(id=job["id"], kind=job["kind"], slug=job["slug"], coins=job["coins"],
                       public_url=jobs.public_url_for(job["slug"]), llm_key_sealed=job["llm_key_sealed"],
                       gateway_key_sealed=job["gateway_key_sealed"], **owner)
+
+
+STATS_COLS = ("reachable", "error", "wa_status", "wa_phone", "wa_linked_at", "wa_last_seen_at", "wa_error",
+              "conversations", "conversations_30d", "needs_operator", "msgs_in_30d", "msgs_bot_30d",
+              "msgs_operator_30d", "bookings_30d", "bookings_confirmed_30d", "last_inbound_at", "inbound_failed_24h")
+
+
+@router.post("/stats", response_model=Ok)
+async def post_stats(body: StatsUpload):
+    """Counters of the cloud bots on the provisioner's host; a slug without a cloud account is ignored."""
+    cols = ", ".join(STATS_COLS)
+    params = ", ".join(f"${i + 2}" for i in range(len(STATS_COLS)))
+    updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in STATS_COLS)
+    sql = (f"INSERT INTO bot_stats(account_id, collected_at, {cols})"
+           f" SELECT id, now(), {params} FROM accounts WHERE slug = $1 AND NOT local_install"
+           f" ON CONFLICT (account_id) DO UPDATE SET collected_at = now(), {updates}")
+    async with get_pool().acquire() as conn, conn.transaction():
+        for item in body.bots:
+            await conn.execute(sql, item.slug, *(getattr(item, c) for c in STATS_COLS))
+    return Ok()
 
 
 @router.post("/jobs/{job_id}/result", response_model=Ok)

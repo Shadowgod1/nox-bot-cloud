@@ -205,11 +205,48 @@ export interface BotRow {
   coins_30d: number
   requests_30d: number
   last_used_at: string | null
+  stats?: BotStats | null
+}
+
+/** What the bot reports through the provisioner (every ~5 min): WhatsApp and activity of the last 30 days. */
+export interface BotStats {
+  collected_at: string
+  reachable: boolean
+  error?: string | null
+  wa_status?: 'open' | 'connecting' | 'close' | 'degraded' | null
+  wa_phone?: string | null
+  wa_linked_at?: string | null
+  wa_last_seen_at?: string | null
+  wa_error?: string | null
+  conversations: number
+  conversations_30d: number
+  needs_operator: number
+  msgs_in_30d: number
+  msgs_bot_30d: number
+  msgs_operator_30d: number
+  bookings_30d: number
+  bookings_confirmed_30d: number
+  last_inbound_at?: string | null
+  inbound_failed_24h: number
 }
 
 export interface BotsOverview {
   bots: BotRow[]
-  totals: { bots: number; active: number; coins_30d: number; usd_30d: number }
+  totals: {
+    bots: number
+    active: number
+    coins_30d: number
+    usd_30d: number
+    wa_connected?: number
+    conversations_30d?: number
+    msgs_in_30d?: number
+    msgs_bot_30d?: number
+    msgs_operator_30d?: number
+    bookings_30d?: number
+    needs_operator?: number
+  }
+  daily?: { day: string; coins: number }[]
+  funnel?: { registered: number; verified: number; tariff_chosen: number; bot_created: number; wa_connected: number; paid: number } | null
 }
 
 export interface ApplicationListItem {
@@ -275,6 +312,7 @@ export interface ApplicationDetail extends ApplicationListItem {
   setup_help_contacted_at?: string | null
   online_payments?: OnlinePaymentOut[]
   llm?: LlmBalance | null
+  stats?: BotStats | null
   keys?: KeyOut[]
   invoices?: InvoiceListItem[]
   payments: PaymentOut[]
@@ -300,7 +338,8 @@ export const STATUS_LABELS: Record<Status, string> = {
   awaiting_payment: 'Ждёт оплаты',
   approved: 'Одобрена',
   provisioning: 'Создаётся',
-  active: 'Работает',
+  // the bot is created; whether it answers clients depends on WhatsApp (staff: bot stats)
+  active: 'Бот создан',
   failed: 'Ошибка',
   rejected: 'Отклонена',
   suspended: 'Приостановлена',

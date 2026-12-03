@@ -129,6 +129,8 @@ class FakeHttp:
                 return 200, {"ok": True}
             if path == "/internal/jobs/claim":
                 return (200, self.jobs.pop(0)) if self.jobs else (204, None)
+            if path == "/internal/stats":
+                return 200, {"ok": True}
             job_id = int(path.split("/")[3])
             self.reports[job_id] = body
             return 200, {"ok": True}
@@ -767,3 +769,94 @@ def test_cloudflare_retry_budget_from_env(env):
     make(cfg, http, FakeIlerClient(clients), sleeps=sleeps).run_once()
     assert http.reports[1]["ok"] is False and sleeps == [] and "HTTP 503" in http.reports[1]["error"]
     assert np.Config.from_env({"NOX_CF_RETRY_SECONDS": "120"}).cf_retry_seconds == 120
+
+
+# ---- bot statistics -------------------------------------------------------------------------
+
+STATS_ROW = {
+    "wa": {"id": 1, "phone": "+7 701 234 56 78", "status": "open", "last_seen_at": "2026-12-03T12:46:07.538479+00:00",
+           "last_error": "token=abcdef0123456789 failed", "send_failures": 0, "linked_at": "2026-12-01T09:00:00+00:00"},
+    "conversations": 12, "conversations_30d": 9, "needs_operator": 1, "msgs_in_30d": 140, "msgs_bot_30d": 120,
+    "msgs_operator_30d": 6, "bookings_30d": 4, "bookings_confirmed_30d": 3,
+    "last_inbound_at": "2026-12-03T11:00:00+00:00", "inbound_failed_24h": 0,
+}
+
+
+class StatsRunner(FakeIlerClient):
+    """docker exec <project>-postgres-1 ... answers with one JSON row (or fails for the listed projects)."""
+
+    def __init__(self, clients_dir, rows=None, down=()):
+        super().__init__(clients_dir)
+        self.rows, self.down = rows or {}, set(down)
+
+    def __call__(self, cmd, env):
+        cmd = [str(c) for c in cmd]
+        if cmd[:2] == ["docker", "exec"]:
+            self.commands.append(cmd)
+            project = cmd[2].removesuffix("-postgres-1")
+            if project in self.down:
+                return 1, "Error response from daemon: container is not running"
+            return 0, np.json.dumps(self.rows.get(project, STATS_ROW)) + "\n"
+        return super().__call__(cmd, env)
+
+
+def stats_env(env, tmp_path):
+    cfg, clients = env
+    cfg.stats_stamp = str(tmp_path / "stats.stamp")
+    for slug, port in (("acme", 8110), ("beta", 8111)):
+        (clients / slug).mkdir()
+        (clients / slug / ".env").write_text(f"ILER_PROJECT=iler-{slug}\nILER_HTTP_PORT={port}\n")
+    return cfg, clients
+
+
+def test_stats_are_collected_cleaned_and_sent(env, tmp_path):
+    cfg, clients = stats_env(env, tmp_path)
+    http = FakeHttp()
+    runner = StatsRunner(clients, down={"iler-beta"})
+    prov = make(cfg, http, runner)
+    assert prov.collect_stats(now=1_000_000.0) == 2
+    sent = [c for c in http.calls if c[1].endswith("/internal/stats")]
+    assert len(sent) == 1
+    bots = {b["slug"]: b for b in sent[0][3]["bots"]}
+    acme = bots["acme"]
+    assert acme["reachable"] is True and acme["wa_status"] == "open" and acme["wa_phone"] == "77012345678"
+    assert acme["msgs_in_30d"] == 140 and acme["needs_operator"] == 1 and acme["bookings_confirmed_30d"] == 3
+    assert acme["wa_linked_at"] == "2026-12-01T09:00:00+00:00" and "abcdef0123456789" not in acme["wa_error"]
+    assert bots["beta"] == {"slug": "beta", "reachable": False, "error": bots["beta"]["error"]}
+    assert "not running" in bots["beta"]["error"]
+    # read-only query in the instance's own Postgres container, no message texts asked for
+    q = [c for c in runner.commands if c[:2] == ["docker", "exec"]][0]
+    assert q[2] == "iler-acme-postgres-1" and "SELECT json_build_object" in q[-1] and "text" not in q[-1].replace("'", "")
+
+
+def test_stats_run_at_most_every_5_minutes(env, tmp_path):
+    cfg, clients = stats_env(env, tmp_path)
+    http = FakeHttp()
+    prov = make(cfg, http, StatsRunner(clients))
+    assert prov.collect_stats(now=2_000_000.0) == 2
+    assert prov.collect_stats(now=2_000_000.0 + 60) == 0
+    assert prov.collect_stats(now=2_000_000.0 + 301) == 2
+    assert sum(1 for c in http.calls if c[1].endswith("/internal/stats")) == 2
+
+
+def test_stats_can_be_switched_off_and_never_break_the_run(env, tmp_path):
+    cfg, clients = stats_env(env, tmp_path)
+    cfg.stats_every = 0
+    http = FakeHttp()
+    assert make(cfg, http, StatsRunner(clients)).collect_stats() == 0
+    cfg.stats_every = 300
+
+    def broken(method, url, headers, body):
+        if url.endswith("/internal/stats"):
+            return 500, {"error": "boom"}
+        return http(method, url, headers, body)
+    assert make(cfg, broken, StatsRunner(clients)).collect_stats(now=3_000_000.0) == 0
+
+
+def test_clean_stats_drops_unknown_and_bad_values():
+    out = np.clean_stats({"wa": {"status": "hacked", "phone": "abc", "linked_at": "yesterday", "evo_name": "x"},
+                          "msgs_in_30d": -5, "conversations": "12", "bookings_30d": 3, "extra": "drop me"})
+    assert out["wa_status"] is None and out["wa_phone"] is None and out["wa_linked_at"] is None
+    assert out["msgs_in_30d"] == 0 and out["conversations"] == 0 and out["bookings_30d"] == 3
+    assert "extra" not in out and "evo_name" not in out
+    assert np.clean_stats(None)["wa_status"] is None

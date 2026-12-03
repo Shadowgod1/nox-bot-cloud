@@ -110,6 +110,8 @@ class Config:
     cf_zone: str = ""
     cf_api: str = CF_API
     cf_retry_seconds: int = 600
+    stats_every: int = 300
+    stats_stamp: str = "/run/nox-provisioner.stats"
     max_jobs: int = 5
 
     @classmethod
@@ -136,6 +138,7 @@ class Config:
             cf_api=e.get("CF_API_URL", CF_API).rstrip("/"),
             cf_retry_seconds=max(0, int(e.get("NOX_CF_RETRY_SECONDS", cls.cf_retry_seconds))),
             max_jobs=int(e.get("NOX_MAX_JOBS_PER_RUN", cls.max_jobs)),
+            stats_every=max(0, int(e.get("NOX_STATS_EVERY_SECONDS", cls.stats_every))),
         )
 
     def problems(self) -> list[str]:
@@ -232,6 +235,11 @@ class Portal:
         if status != 200 or not body:
             raise ProvisionError(f"claim failed: HTTP {status}")
         return body
+
+    def send_stats(self, bots: list[dict]) -> None:
+        status, body = self.http("POST", f"{self.cfg.portal_url}/internal/stats", self._headers(), {"bots": bots})
+        if status != 200:
+            raise ProvisionError(f"stats upload failed: HTTP {status} {json.dumps(body)[:300]}")
 
     def report(self, job_id: int, result: dict) -> None:
         status, body = self.http("POST", f"{self.cfg.portal_url}/internal/jobs/{job_id}/result", self._headers(),
@@ -470,6 +478,54 @@ def unseal(blob: str, key_file: str) -> str:
     return proc.stdout.decode("utf-8").strip()
 
 
+# ---- bot statistics ------------------------------------------------------------------------
+
+# One JSON row from an instance database: WhatsApp state and activity counters. Counts only, never message
+# texts or client contacts. to_jsonb(wa_instance) keeps it working on instances with fewer columns.
+STATS_SQL = """SELECT json_build_object(
+ 'wa', (SELECT to_jsonb(w) - 'evo_name' FROM wa_instance w WHERE id = 1),
+ 'conversations', (SELECT count(*) FROM conversations),
+ 'conversations_30d', (SELECT count(*) FROM conversations WHERE last_message_at > now() - interval '30 days'),
+ 'needs_operator', (SELECT count(*) FROM conversations WHERE status = 'needs_operator'),
+ 'msgs_in_30d', (SELECT count(*) FROM messages WHERE direction = 'in' AND created_at > now() - interval '30 days'),
+ 'msgs_bot_30d', (SELECT count(*) FROM messages WHERE author = 'bot' AND created_at > now() - interval '30 days'),
+ 'msgs_operator_30d', (SELECT count(*) FROM messages WHERE author = 'operator'
+                       AND created_at > now() - interval '30 days'),
+ 'bookings_30d', (SELECT count(*) FROM booking_requests WHERE created_at > now() - interval '30 days'),
+ 'bookings_confirmed_30d', (SELECT count(*) FROM booking_requests WHERE status = 'confirmed'
+                            AND created_at > now() - interval '30 days'),
+ 'last_inbound_at', (SELECT max(created_at) FROM messages WHERE direction = 'in'),
+ 'inbound_failed_24h', (SELECT count(*) FROM inbound_events WHERE status = 'failed'
+                        AND created_at > now() - interval '1 day')
+)"""
+STATS_COUNTS = ("conversations", "conversations_30d", "needs_operator", "msgs_in_30d", "msgs_bot_30d",
+                "msgs_operator_30d", "bookings_30d", "bookings_confirmed_30d", "inbound_failed_24h")
+WA_STATUSES = ("open", "connecting", "close", "degraded")
+TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ][0-9:.]+(Z|[+-]\d{2}(:?\d{2})?)?$")
+
+
+def _ts(value: object) -> str | None:
+    return value if isinstance(value, str) and TS_RE.match(value) else None
+
+
+def clean_stats(raw: object) -> dict:
+    """Whitelist and type-check what an instance reported: numbers, timestamps, a known WhatsApp status, the
+    WhatsApp number as digits and a short redacted error. Anything else is dropped."""
+    data = raw if isinstance(raw, dict) else {}
+    out: dict = {k: int(v) if isinstance(v, int) and v >= 0 else 0 for k, v in
+                 ((k, data.get(k)) for k in STATS_COUNTS)}
+    out["last_inbound_at"] = _ts(data.get("last_inbound_at"))
+    wa = data.get("wa") if isinstance(data.get("wa"), dict) else {}
+    status = wa.get("status")
+    out["wa_status"] = status if status in WA_STATUSES else None
+    out["wa_phone"] = re.sub(r"\D", "", str(wa.get("phone") or ""))[:20] or None
+    out["wa_linked_at"] = _ts(wa.get("linked_at"))
+    out["wa_last_seen_at"] = _ts(wa.get("last_seen_at"))
+    error = wa.get("last_error")
+    out["wa_error"] = redact(" ".join(str(error).split()))[:200] if error else None
+    return out
+
+
 # ---- jobs -----------------------------------------------------------------------------------
 
 
@@ -686,6 +742,55 @@ class Provisioner:
         log(f"job {job['id']}: done")
         return result
 
+    def instance_stats(self, slug: str) -> dict:
+        """Counters of one instance (read-only query in its own Postgres container)."""
+        env_file = self.client_dir(slug) / ".env"
+        project = env_get(env_file, "ILER_PROJECT")
+        if not re.fullmatch(r"iler-[a-z0-9-]+", project):
+            return {"slug": slug, "reachable": False, "error": "no ILER_PROJECT in .env"}
+        rc, out = self.run(["docker", "exec", f"{project}-postgres-1", "sh", "-c",
+                            'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -XAtq -v ON_ERROR_STOP=1 -c "$0"',
+                            STATS_SQL], None)
+        if rc != 0:
+            return {"slug": slug, "reachable": False, "error": tail(out, 2)[:200] or f"exit {rc}"}
+        try:
+            raw = json.loads(out.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"slug": slug, "reachable": False, "error": "unreadable stats output"}
+        return {"slug": slug, "reachable": True, **clean_stats(raw)}
+
+    def collect_stats(self, now: float | None = None) -> int:
+        """Every cfg.stats_every seconds: counters of every instance on this host to the portal. Never fails the
+        run (the jobs matter more); the stamp file keeps the 5 s timer from querying the bots each time."""
+        if not self.cfg.stats_every:
+            return 0
+        now = time.time() if now is None else now
+        stamp = Path(self.cfg.stats_stamp)
+        try:
+            if now - stamp.stat().st_mtime < self.cfg.stats_every:
+                return 0
+        except OSError:
+            pass
+        try:
+            stamp.touch()
+            os.utime(stamp, (now, now))
+        except OSError as exc:
+            log(f"stats: cannot write {stamp}: {exc}")
+            return 0
+        bots = []
+        for env in sorted(Path(self.cfg.clients_dir).glob("*/.env")):
+            slug = env.parent.name
+            if SLUG_RE.match(slug):
+                bots.append(self.instance_stats(slug))
+        if not bots:
+            return 0
+        try:
+            self.portal.send_stats(bots)
+        except ProvisionError as exc:
+            log(f"stats: {exc}")
+            return 0
+        return len(bots)
+
     def run_once(self) -> int:
         processed = 0
         while processed < self.cfg.max_jobs:
@@ -755,7 +860,9 @@ def main(argv: list[str]) -> int:
     lock = _lock()
     started = time.monotonic()
     try:
-        count = Provisioner(cfg, portal, cf).run_once()
+        prov = Provisioner(cfg, portal, cf)
+        count = prov.run_once()
+        prov.collect_stats()
     except ProvisionError as exc:
         log(f"error: {exc}")
         return 1

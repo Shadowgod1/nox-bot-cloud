@@ -171,6 +171,28 @@ class StaffMe(BaseModel):
     role: Literal["admin", "viewer"] = "admin"
 
 
+class BotStats(BaseModel):
+    """What the bot itself reports (via the provisioner): WhatsApp and activity of the last 30 days."""
+    collected_at: datetime
+    reachable: bool
+    error: str | None = None
+    wa_status: Literal["open", "connecting", "close", "degraded"] | None = None
+    wa_phone: str | None = None
+    wa_linked_at: datetime | None = None
+    wa_last_seen_at: datetime | None = None
+    wa_error: str | None = None
+    conversations: int = 0
+    conversations_30d: int = 0
+    needs_operator: int = 0
+    msgs_in_30d: int = 0
+    msgs_bot_30d: int = 0
+    msgs_operator_30d: int = 0
+    bookings_30d: int = 0
+    bookings_confirmed_30d: int = 0
+    last_inbound_at: datetime | None = None
+    inbound_failed_24h: int = 0
+
+
 class BotRow(BaseModel):
     """One bot in the staff overview. Coins of the current period come from the LLM gateway wallet (None when
     the account has no period: a per-client key, or the bot is not created yet)."""
@@ -189,6 +211,7 @@ class BotRow(BaseModel):
     coins_30d: float
     requests_30d: int
     last_used_at: datetime | None
+    stats: BotStats | None = None
 
 
 class BotTotals(BaseModel):
@@ -196,11 +219,61 @@ class BotTotals(BaseModel):
     active: int
     coins_30d: float
     usd_30d: float
+    wa_connected: int = 0
+    conversations_30d: int = 0
+    msgs_in_30d: int = 0
+    msgs_bot_30d: int = 0
+    msgs_operator_30d: int = 0
+    bookings_30d: int = 0
+    needs_operator: int = 0
+
+
+class DayCoins(BaseModel):
+    day: str  # YYYY-MM-DD, Asia/Almaty
+    coins: float
+
+
+class Funnel(BaseModel):
+    """Applications registered in the last 30 days and how far they got."""
+    registered: int
+    verified: int
+    tariff_chosen: int
+    bot_created: int
+    wa_connected: int
+    paid: int
 
 
 class BotsOverview(BaseModel):
     bots: list[BotRow]
     totals: BotTotals
+    daily: list[DayCoins] = []
+    funnel: Funnel | None = None
+
+
+class StatsItem(BaseModel):
+    """One bot in a provisioner upload (deploy/cloud/nox-provisioner.py clean_stats)."""
+    slug: Annotated[str, Field(max_length=40)]
+    reachable: bool
+    error: Annotated[str | None, Field(max_length=300)] = None
+    wa_status: Literal["open", "connecting", "close", "degraded"] | None = None
+    wa_phone: Annotated[str | None, Field(max_length=20, pattern=r"^\d*$")] = None
+    wa_linked_at: datetime | None = None
+    wa_last_seen_at: datetime | None = None
+    wa_error: Annotated[str | None, Field(max_length=300)] = None
+    conversations: int = Field(0, ge=0)
+    conversations_30d: int = Field(0, ge=0)
+    needs_operator: int = Field(0, ge=0)
+    msgs_in_30d: int = Field(0, ge=0)
+    msgs_bot_30d: int = Field(0, ge=0)
+    msgs_operator_30d: int = Field(0, ge=0)
+    bookings_30d: int = Field(0, ge=0)
+    bookings_confirmed_30d: int = Field(0, ge=0)
+    last_inbound_at: datetime | None = None
+    inbound_failed_24h: int = Field(0, ge=0)
+
+
+class StatsUpload(BaseModel):
+    bots: Annotated[list[StatsItem], Field(max_length=2000)]
 
 
 class Approve(BaseModel):
@@ -293,6 +366,7 @@ class ApplicationDetail(ApplicationListItem):
     setup_help_contacted_at: datetime | None = None
     online_payments: list["OnlinePaymentOut"] = []
     llm: "LlmBalance | None" = None
+    stats: "BotStats | None" = None
     keys: list["KeyOut"] = []
     invoices: list["InvoiceListItem"] = []
     payments: list["PaymentOut"]
