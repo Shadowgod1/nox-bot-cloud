@@ -168,6 +168,39 @@ class StaffMe(BaseModel):
     id: int
     email: str
     name: str
+    role: Literal["admin", "viewer"] = "admin"
+
+
+class BotRow(BaseModel):
+    """One bot in the staff overview. Coins of the current period come from the LLM gateway wallet (None when
+    the account has no period: a per-client key, or the bot is not created yet)."""
+    id: int
+    company: str
+    slug: str
+    status: Status
+    tariff: str | None
+    admin_url: str | None
+    local_install: bool
+    monthly_limit: int | None
+    coins_left: int | None
+    spent: float | None
+    period_end: datetime | None
+    trial_end: datetime | None
+    coins_30d: float
+    requests_30d: int
+    last_used_at: datetime | None
+
+
+class BotTotals(BaseModel):
+    bots: int
+    active: int
+    coins_30d: float
+    usd_30d: float
+
+
+class BotsOverview(BaseModel):
+    bots: list[BotRow]
+    totals: BotTotals
 
 
 class Approve(BaseModel):

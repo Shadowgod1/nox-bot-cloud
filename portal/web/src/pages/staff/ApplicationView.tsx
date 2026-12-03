@@ -54,6 +54,8 @@ export function AuditList({ rows }: { rows: AuditOut[] }) {
 export function ApplicationView() {
   const { id } = useParams()
   const { staff, logout } = useStaff()
+  // a viewer account (managers) sees the card but no action
+  const viewer = staff?.role === 'viewer'
   const [app, setApp] = useState<ApplicationDetail | null>(null)
   const [config, setConfig] = useState<StaffConfig | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -188,7 +190,7 @@ export function ApplicationView() {
                       Просит помощь с настройкой с {formatDate(app.setup_help_requested_at)}: подключить WhatsApp и заполнить
                       услуги вместе с клиентом. Телефон: {app.phone}
                     </Alert>
-                    <div>
+                    <div hidden={viewer}>
                       <Button
                         variant="primary"
                         loading={busy === 'setup-help/contacted'}
@@ -259,7 +261,7 @@ export function ApplicationView() {
 
             {((app.invoices ?? []).some((i) => i.kind !== 'subscription') || app.llm) && (
               <Section title="Продление и пополнение">
-                <InvoicesPanel app={app} onChanged={() => void load()} />
+                <InvoicesPanel app={app} onChanged={() => void load()} readOnly={viewer} />
               </Section>
             )}
 
@@ -291,12 +293,19 @@ export function ApplicationView() {
           </div>
 
           <div className="flex flex-col gap-5">
+            {viewer && (
+              <Alert tone="info">
+                <span data-testid="view-only">Режим просмотра: действия с заявкой и ботом недоступны.</span>
+              </Alert>
+            )}
             {openJob && <Alert tone="info">Выполняется: {JOB_KIND[openJob.kind] ?? openJob.kind}. Страница обновляется сама.</Alert>}
             {(app.llm || (app.keys ?? []).length > 0 || ['active', 'suspended'].includes(app.status)) && (
               <Section title={app.local_install ? 'LLM-шлюз (локальная установка)' : 'LLM-шлюз'}>
-                <GatewayPanel app={app} gatewayUrl={config?.gateway_url} onChanged={() => void load()} />
+                <GatewayPanel app={app} gatewayUrl={config?.gateway_url} onChanged={() => void load()} readOnly={viewer} />
               </Section>
             )}
+            {!viewer && (
+              <>
             {app.status === 'awaiting_payment' && config && (
               <Section title="Отметить оплату">
                 <ApproveForm
@@ -466,6 +475,8 @@ export function ApplicationView() {
                   Удалить навсегда
                 </Button>
               </Section>
+            )}
+              </>
             )}
           </div>
         </div>

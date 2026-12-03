@@ -185,6 +185,31 @@ export interface StaffMe {
   id: number
   email: string
   name: string
+  /** viewer: a view-only account (managers) — sees applications, bots and coins, changes nothing */
+  role?: 'admin' | 'viewer'
+}
+
+export interface BotRow {
+  id: number
+  company: string
+  slug: string
+  status: Status
+  tariff: string | null
+  admin_url: string | null
+  local_install: boolean
+  monthly_limit: number | null
+  coins_left: number | null
+  spent: number | null
+  period_end: string | null
+  trial_end: string | null
+  coins_30d: number
+  requests_30d: number
+  last_used_at: string | null
+}
+
+export interface BotsOverview {
+  bots: BotRow[]
+  totals: { bots: number; active: number; coins_30d: number; usd_30d: number }
 }
 
 export interface ApplicationListItem {

@@ -1,29 +1,32 @@
 """Nox staff: review applications, approve / reject / retry / suspend / resume / remove, audit log.
 Every endpoint here requires a staff session; mutations also require the CSRF header."""
 
+from decimal import Decimal
+
 import asyncpg
 from fastapi import APIRouter, Depends, Query, Request, Response
 
 from dataclasses import asdict
 
-from nox_portal import billing, fulfil, jobs, letters, mailer, payments, ratelimit, security, tariffs, wallet
+from nox_portal import billing, fulfil, jobs, letters, mailer, payments, prices, ratelimit, security, tariffs, wallet
 from nox_portal.config import get_settings
 from nox_portal.db import get_pool
 from nox_portal.deps import (
     Principal, audit, clear_session_cookies, csrf_protect, current_staff, is_locked, register_failure,
-    register_success, set_session_cookies,
+    register_success, set_session_cookies, staff_can_change,
 )
 from nox_portal.errors import ApiError
 from nox_portal.schemas import (
-    ApplicationDetail, ApplicationListItem, Approve, AuditOut, Credentials, Invoice, IssuedInvoice, IssueInvoice, JobOut,
+    ApplicationDetail, ApplicationListItem, Approve, AuditOut, BotRow, BotsOverview, BotTotals, Credentials, Invoice, IssuedInvoice, IssueInvoice, JobOut,
     KeyIssued, KeyOut, LlmBalance, LocalAccount, LocalAccountCreated, MarkInvoicePaid, MarkPaid, Ok, OnlinePaymentOut,
     Reject, RemoveConfirm, StaffConfig, StaffMe, Status, TariffOut,
 )
 
 router = APIRouter(tags=["staff"])
 staff_only = [Depends(current_staff)]
-# auth first (401 for anonymous), then CSRF (403); FastAPI caches current_staff per request
-staff_mutation = [Depends(current_staff), Depends(csrf_protect)]
+# auth first (401 for anonymous), then CSRF (403), then the role (a viewer changes nothing);
+# FastAPI caches current_staff per request
+staff_mutation = [Depends(current_staff), Depends(csrf_protect), Depends(staff_can_change)]
 
 COIN_PRESETS = [30000, 60000, 120000]
 _LIST_COLS = "id, company, contact_name, email, phone, slug, status, coins_limit, tariff, created_at, updated_at"
@@ -38,7 +41,8 @@ async def post_staff_login(body: Credentials, request: Request, response: Respon
     await ratelimit.hit("staff-login:ip", ip)
     await ratelimit.hit("staff-login:email", body.email)
     pool = get_pool()
-    row = await pool.fetchrow("SELECT id, email, name, password_hash, disabled FROM staff WHERE email = $1", body.email)
+    row = await pool.fetchrow("SELECT id, email, name, password_hash, disabled, role FROM staff WHERE email = $1",
+                              body.email)
     bad = ApiError(401, "invalid_credentials", "Неверный e-mail или пароль")
     if row is None:
         await security.verify_password(None, body.password)
@@ -53,7 +57,7 @@ async def post_staff_login(body: Credentials, request: Request, response: Respon
     await register_success(pool, "staff", row["id"])
     await audit(pool, "staff.login", staff_id=row["id"], ip=ip)
     set_session_cookies(response, "staff", row["id"], row["password_hash"])
-    return StaffMe(id=row["id"], email=row["email"], name=row["name"])
+    return StaffMe(id=row["id"], email=row["email"], name=row["name"], role=row["role"])
 
 
 @router.post("/api/staff/auth/logout", response_model=Ok)
@@ -64,8 +68,8 @@ async def post_staff_logout(response: Response):
 
 @router.get("/api/staff/auth/me", response_model=StaffMe)
 async def get_staff_me(staff: Principal = Depends(current_staff)):
-    row = await get_pool().fetchrow("SELECT id, email, name FROM staff WHERE id = $1", staff.id)
-    return StaffMe(id=row["id"], email=row["email"], name=row["name"])
+    row = await get_pool().fetchrow("SELECT id, email, name, role FROM staff WHERE id = $1", staff.id)
+    return StaffMe(id=row["id"], email=row["email"], name=row["name"], role=row["role"])
 
 
 @router.get("/api/staff/config", response_model=StaffConfig, dependencies=staff_only)
@@ -99,6 +103,44 @@ async def get_applications(status: Status | None = None, q: str | None = Query(N
     sql = (f"SELECT {_LIST_COLS} FROM accounts {'WHERE ' + ' AND '.join(where) if where else ''}"
            f" ORDER BY created_at DESC LIMIT ${len(args)}")
     return [ApplicationListItem(**dict(r)) for r in await get_pool().fetch(sql, *args)]
+
+
+# a bot exists or is on the way in these statuses (removed and rejected ones are history)
+BOT_STATUSES = ("approved", "provisioning", "active", "suspended", "failed")
+
+
+@router.get("/api/staff/bots", response_model=BotsOverview, dependencies=staff_only)
+async def get_bots():
+    """Every bot with its coins: the current period (limit, left, spent) and the last 30 days (coins, requests,
+    last request), most spend first; totals on top. 1 coin = $0.001 of model cost."""
+    pool = get_pool()
+    rows = await pool.fetch(
+        "SELECT a.id, a.company, a.slug, a.status, a.tariff, a.admin_url, a.local_install, a.period_start,"
+        "  coalesce(u.coins, 0) AS coins_30d, coalesce(u.n, 0) AS requests_30d,"
+        "  (SELECT max(created_at) FROM llm_usage l WHERE l.account_id = a.id) AS last_used_at"
+        " FROM accounts a LEFT JOIN ("
+        "   SELECT account_id, sum(coins) AS coins, count(*) AS n FROM llm_usage"
+        "   WHERE created_at > now() - interval '30 days' GROUP BY account_id"
+        " ) u ON u.account_id = a.id"
+        " WHERE a.status = ANY($1::text[])",
+        list(BOT_STATUSES),
+    )
+    bots = []
+    for r in rows:
+        bal = await wallet.balance(pool, r["id"]) if r["period_start"] else None
+        bots.append(BotRow(
+            id=r["id"], company=r["company"], slug=r["slug"], status=r["status"], tariff=r["tariff"],
+            admin_url=r["admin_url"], local_install=r["local_install"],
+            monthly_limit=bal.monthly_limit if bal else None, coins_left=bal.coins_left if bal else None,
+            spent=float(bal.spent) if bal else None, period_end=bal.period_end if bal else None,
+            trial_end=bal.trial_end if bal else None, coins_30d=float(r["coins_30d"]),
+            requests_30d=r["requests_30d"], last_used_at=r["last_used_at"],
+        ))
+    bots.sort(key=lambda b: (-b.coins_30d, -(b.spent or 0), b.company.lower()))
+    coins_30d = sum(Decimal(str(b.coins_30d)) for b in bots)
+    totals = BotTotals(bots=len(bots), active=sum(1 for b in bots if b.status == "active"),
+                       coins_30d=float(coins_30d), usd_30d=float((coins_30d * prices.COIN_USD).quantize(Decimal("0.01"))))
+    return BotsOverview(bots=bots, totals=totals)
 
 
 @router.get("/api/staff/counts", dependencies=staff_only)

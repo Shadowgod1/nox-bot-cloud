@@ -11,6 +11,7 @@ import { Verify } from './pages/Verify'
 import { ApplicationView } from './pages/staff/ApplicationView'
 import { Applications } from './pages/staff/Applications'
 import { AuditPage } from './pages/staff/AuditPage'
+import { Bots } from './pages/staff/Bots'
 import { LocalAccountPage } from './pages/staff/LocalAccount'
 import { StaffLogin } from './pages/staff/StaffLogin'
 
@@ -42,6 +43,7 @@ export function App() {
       <Route path="/pay/mock/:id" element={<MockCheckout />} />
       <Route path="/staff/login" element={<StaffLogin />} />
       <Route path="/staff" element={<Applications />} />
+      <Route path="/staff/bots" element={<Bots />} />
       <Route path="/staff/applications/:id" element={<ApplicationView />} />
       <Route path="/staff/applications/:id/invoice" element={<InvoicePage />} />
       <Route path="/staff/applications/:id/invoices/:number" element={<InvoicePage />} />

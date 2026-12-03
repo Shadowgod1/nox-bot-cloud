@@ -4,7 +4,7 @@ import hmac
 from dataclasses import dataclass
 
 import asyncpg
-from fastapi import Request, Response
+from fastapi import Depends, Request, Response
 
 from nox_portal import security
 from nox_portal.config import cookies_secure
@@ -24,6 +24,7 @@ class Principal:
     kind: str  # client | staff
     id: int
     email: str
+    role: str = ""  # staff: admin | viewer
 
 
 def set_session_cookies(response: Response, kind: str, subject_id: int, password_hash: str,
@@ -59,7 +60,7 @@ async def _principal(request: Request, response: Response, kind: str) -> Princip
         # a client session never opens staff endpoints (and vice versa)
         raise ApiError(403, "forbidden", "Недостаточно прав")
     table = _TABLES[kind]
-    extra = ", disabled" if kind == "staff" else ""
+    extra = ", disabled, role" if kind == "staff" else ""
     row = await get_pool().fetchrow(f"SELECT id, email, password_hash{extra} FROM {table} WHERE id = $1",
                                     claims["uid"])
     if row is None or not hmac.compare_digest(security.password_fingerprint(row["password_hash"]), claims["pwv"]):
@@ -73,7 +74,7 @@ async def _principal(request: Request, response: Response, kind: str) -> Princip
                 security.CSRF_COOKIE, request.cookies[security.CSRF_COOKIE], max_age=security.SESSION_TTL,
                 samesite="strict", path="/", secure=cookies_secure(),
             )
-    return Principal(kind=kind, id=row["id"], email=row["email"])
+    return Principal(kind=kind, id=row["id"], email=row["email"], role=row["role"] if kind == "staff" else "")
 
 
 async def current_client(request: Request, response: Response) -> Principal:
@@ -82,6 +83,12 @@ async def current_client(request: Request, response: Response) -> Principal:
 
 async def current_staff(request: Request, response: Response) -> Principal:
     return await _principal(request, response, "staff")
+
+
+async def staff_can_change(staff: Principal = Depends(current_staff)) -> None:
+    """Staff mutations: a viewer account (managers) only looks."""
+    if staff.role != "admin":
+        raise ApiError(403, "view_only", "Учётная запись только для просмотра")
 
 
 async def csrf_protect(request: Request) -> None:

@@ -1,11 +1,12 @@
 """Portal admin CLI (staff accounts exist only through this command).
 
-  cd /opt/nox-portal && docker compose exec api python manage.py create-staff --email ops@example.kz [--name "Имя"]
+  cd /opt/nox-portal && docker compose exec api python manage.py create-staff --email ops@example.kz [--name "Имя"] [--role viewer]
   cd /opt/nox-portal && docker compose exec api python manage.py set-staff-password --email ops@example.kz
   cd /opt/nox-portal && docker compose exec api python manage.py disable-staff --email ops@example.kz
   cd /opt/nox-portal && docker compose exec api python manage.py enable-staff --email ops@example.kz
   cd /opt/nox-portal && docker compose exec api python manage.py list-staff
 
+--role viewer: a view-only account (applications, bots, coin spend; no actions), e.g. one shared by managers.
 The password is prompted (hidden, twice); for automation it may come from stdin with --password-stdin.
 """
 
@@ -40,21 +41,22 @@ async def _run(args: argparse.Namespace) -> int:
     try:
         await db.migrate(pool)
         if args.cmd == "list-staff":
-            for r in await pool.fetch("SELECT id, email, name, disabled, last_login_at FROM staff ORDER BY id"):
+            for r in await pool.fetch("SELECT id, email, name, role, disabled, last_login_at FROM staff ORDER BY id"):
                 state = "disabled" if r["disabled"] else "active"
-                print(f"{r['id']:>4}  {r['email']:<40} {state:<9} {r['name']}  last login: {r['last_login_at'] or '-'}")
+                print(f"{r['id']:>4}  {r['email']:<40} {state:<9} {r['role']:<7} {r['name']}"
+                      f"  last login: {r['last_login_at'] or '-'}")
             return 0
         email = _email(args.email)
         if args.cmd == "create-staff":
             password_hash = hash_password_sync(_read_password(args.password_stdin))
             try:
-                await pool.execute("INSERT INTO staff(email, name, password_hash) VALUES ($1, $2, $3)",
-                                   email, args.name or "", password_hash)
+                await pool.execute("INSERT INTO staff(email, name, password_hash, role) VALUES ($1, $2, $3, $4)",
+                                   email, args.name or "", password_hash, args.role)
             except asyncpg.UniqueViolationError:
                 raise SystemExit(f"сотрудник {email} уже существует (смена пароля: set-staff-password)") from None
             await pool.execute("INSERT INTO audit_log(action, details) VALUES ('cli.create_staff', $1)",
-                               {"email": email})
-            print(f"ok: сотрудник {email} создан")
+                               {"email": email, "role": args.role})
+            print(f"ok: сотрудник {email} создан ({'только просмотр' if args.role == 'viewer' else 'полный доступ'})")
             return 0
         if args.cmd == "set-staff-password":
             password_hash = hash_password_sync(_read_password(args.password_stdin))
@@ -82,6 +84,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--email", required=True)
         if name == "create-staff":
             p.add_argument("--name", default="")
+            p.add_argument("--role", choices=("admin", "viewer"), default="admin",
+                           help="viewer: sees everything, changes nothing")
         if name in ("create-staff", "set-staff-password"):
             p.add_argument("--password-stdin", action="store_true", help="read the password from stdin")
     sub.add_parser("list-staff")

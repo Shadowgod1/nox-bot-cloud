@@ -28,7 +28,17 @@ export function OneTimeKey({ value, gatewayUrl }: { value: string; gatewayUrl?: 
 }
 
 /** Staff: gateway key (prefix, reissue, revoke) and coin balance of an account. */
-export function GatewayPanel({ app, gatewayUrl, onChanged }: { app: ApplicationDetail; gatewayUrl?: string; onChanged: () => void }) {
+export function GatewayPanel({
+  app,
+  gatewayUrl,
+  onChanged,
+  readOnly = false,
+}: {
+  app: ApplicationDetail
+  gatewayUrl?: string
+  onChanged: () => void
+  readOnly?: boolean
+}) {
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -112,20 +122,30 @@ export function GatewayPanel({ app, gatewayUrl, onChanged }: { app: ApplicationD
       {shown && <OneTimeKey value={shown} gatewayUrl={gatewayUrl} />}
       {notice && <Alert tone="ok">{notice}</Alert>}
       {error && <Alert>{error}</Alert>}
-      <div className="flex flex-wrap gap-2">
-        <Button icon={<KeyRound className="size-4" aria-hidden />} loading={busy === 'reissue'} disabled={!canReissue} onClick={reissue}>
-          Перевыпустить ключ
-        </Button>
-        <Button variant="danger" loading={busy === 'revoke'} disabled={!active.length} onClick={revoke}>
-          Отозвать
-        </Button>
-      </div>
+      {!readOnly && (
+        <div className="flex flex-wrap gap-2">
+          <Button icon={<KeyRound className="size-4" aria-hidden />} loading={busy === 'reissue'} disabled={!canReissue} onClick={reissue}>
+            Перевыпустить ключ
+          </Button>
+          <Button variant="danger" loading={busy === 'revoke'} disabled={!active.length} onClick={revoke}>
+            Отозвать
+          </Button>
+        </div>
+      )}
     </div>
   )
 }
 
 /** Staff: renewal / top-up invoices with "Отметить оплату". */
-export function InvoicesPanel({ app, onChanged }: { app: ApplicationDetail; onChanged: () => void }) {
+export function InvoicesPanel({
+  app,
+  onChanged,
+  readOnly = false,
+}: {
+  app: ApplicationDetail
+  onChanged: () => void
+  readOnly?: boolean
+}) {
   const [open, setOpen] = useState<number | null>(null)
   const [amount, setAmount] = useState('')
   const [reference, setReference] = useState('')
@@ -161,7 +181,7 @@ export function InvoicesPanel({ app, onChanged }: { app: ApplicationDetail; onCh
             {inv.coins !== null && <span className="text-ink-3">{coins(inv.coins)} коинов</span>}
             {inv.kind === 'renewal' && <span className="text-ink-3">с {formatDay(inv.period_start)}</span>}
             <span className={inv.paid ? 'text-ok' : 'text-warn'}>{inv.paid ? 'оплачен' : 'ждёт оплаты'}</span>
-            {!inv.paid && inv.id !== null && open !== inv.id && (
+            {!readOnly && !inv.paid && inv.id !== null && open !== inv.id && (
               <Button
                 size="sm"
                 className="ml-auto"
