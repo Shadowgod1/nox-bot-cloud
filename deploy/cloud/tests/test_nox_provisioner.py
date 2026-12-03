@@ -98,8 +98,30 @@ class FakeHttp:
         self.calls = []
         self.fail_put = False
 
+        # Cloudflare faults, consumed one per matching call: (method, path suffix, fault, before) where fault is
+        # "timeout" (what http_json raises on a read timeout) or an HTTP status; before=True applies the request
+        # first and then loses the answer (a POST that went through)
+        self.faults = []
+
+    def _fault(self, method, url):
+        for i, (m, suffix, fault, before) in enumerate(self.faults):
+            if m == method and url.split("?")[0].endswith(suffix):
+                del self.faults[i]
+                return fault, before
+        return None, False
+
     def __call__(self, method, url, headers, body):
         self.calls.append((method, url, headers, body))
+        fault, before = self._fault(method, url)
+        if fault is not None:
+            if before:
+                self._handle(method, url, headers, body)
+            if fault == "timeout":
+                raise np.TransientError(f"{method} cf.test: The read operation timed out")
+            return fault, {"success": False, "errors": [{"code": 10000, "message": "upstream"}]}
+        return self._handle(method, url, headers, body)
+
+    def _handle(self, method, url, headers, body):
         if url.startswith("http://127.0.0.1:8099"):
             assert headers.get("X-Nox-Provisioner-Token") == "prov-token"
             path = url.split("8099", 1)[1]
@@ -217,8 +239,10 @@ def env(tmp_path):
 
 
 def make(cfg, http, runner, listening=lambda p: False, setup_state=lambda p: True,
-         unseal_fn=lambda blob: "sk-ant-api03-per-client-key-yyyyyyyy"):
-    return np.Provisioner(cfg, np.Portal(cfg, http), np.Cloudflare(cfg, http), run=runner, listening=listening,
+         unseal_fn=lambda blob: "sk-ant-api03-per-client-key-yyyyyyyy", sleeps=None):
+    sleep = (lambda s: None) if sleeps is None else sleeps.append
+    return np.Provisioner(cfg, np.Portal(cfg, http), np.Cloudflare(cfg, http, sleep=sleep), run=runner,
+                          listening=listening,
                           unseal_fn=unseal_fn, setup_state=setup_state)
 
 
@@ -386,6 +410,75 @@ def test_cloudflare_error_is_reported_without_token(env):
     make(cfg, http, FakeIlerClient(clients)).run_once()
     err = http.reports[1]["error"]
     assert "1055" in err and FAKE_CF_TOKEN not in err
+
+
+CONFIG_PATH = f"/cfd_tunnel/{TUNNEL}/configurations"
+
+
+def test_cloudflare_read_timeout_is_retried(env):
+    # job 15 on iler-cloud-01 (2026-12-03): one "GET api.cloudflare.com: The read operation timed out" failed a
+    # create job whose instance was already up; a transient error must not fail the job
+    cfg, clients = env
+    http = FakeHttp(jobs=[create_job()])
+    http.faults = [("GET", CONFIG_PATH, "timeout", False), ("GET", CONFIG_PATH, 503, False),
+                   ("GET", "/dns_records", 429, False)]
+    sleeps = []
+    make(cfg, http, FakeIlerClient(clients), sleeps=sleeps).run_once()
+    assert http.reports[1]["ok"] is True, http.reports[1]
+    assert {"hostname": "acme.example.kz", "service": "http://127.0.0.1:8110"} in http.config["ingress"]
+    assert len(http.records) == 1 and len(sleeps) == 3 and http.faults == []
+
+
+def test_cloudflare_persistent_timeout_fails_and_keeps_the_instance(env):
+    cfg, clients = env
+    http = FakeHttp(jobs=[create_job()])
+    http.faults = [("GET", CONFIG_PATH, "timeout", False)] * cfg.cf_attempts
+    runner = FakeIlerClient(clients)
+    sleeps = []
+    make(cfg, http, runner, sleeps=sleeps).run_once()
+    err = http.reports[1]["error"]
+    assert http.reports[1]["ok"] is False and "timed out" in err and f"{cfg.cf_attempts} attempts" in err
+    assert len(sleeps) == cfg.cf_attempts - 1
+    # the instance stays: the staff retry continues it instead of installing again
+    assert (clients / "acme" / ".env").is_file() and not any(c[2:3] == ["remove"] for c in runner.commands)
+    http.jobs = [create_job(job_id=2)]
+    make(cfg, http, runner).run_once()
+    assert http.reports[2]["ok"] is True
+
+
+def test_cloudflare_errors_that_are_not_transient_are_not_retried(env):
+    cfg, clients = env
+    http = FakeHttp(jobs=[create_job()])
+    http.fail_put = True
+    sleeps = []
+    make(cfg, http, FakeIlerClient(clients), sleeps=sleeps).run_once()
+    assert http.reports[1]["ok"] is False and sleeps == []
+    assert sum(1 for c in http.calls if c[0] == "PUT") == 1
+
+
+def test_dns_create_timeout_after_the_record_was_made_does_not_duplicate_it(env):
+    cfg, clients = env
+    http = FakeHttp(jobs=[create_job()])
+    http.faults = [("POST", "/dns_records", "timeout", True)]
+    make(cfg, http, FakeIlerClient(clients)).run_once()
+    assert http.reports[1]["ok"] is True
+    assert len(http.records) == 1 and sum(1 for c in http.calls if c[0] == "POST" and "dns_records" in c[1]) == 1
+
+
+def test_dns_create_timeout_before_the_record_was_made_posts_again(env):
+    cfg, clients = env
+    http = FakeHttp(jobs=[create_job()])
+    http.faults = [("POST", "/dns_records", "timeout", False)]
+    make(cfg, http, FakeIlerClient(clients)).run_once()
+    assert http.reports[1]["ok"] is True and len(http.records) == 1
+
+
+def test_http_json_raises_transient_error_on_timeout(monkeypatch):
+    def boom(*a, **k):
+        raise TimeoutError("The read operation timed out")
+    monkeypatch.setattr(np.urllib.request, "urlopen", boom)
+    with pytest.raises(np.TransientError, match="api.cloudflare.com: The read operation timed out"):
+        np.http_json("GET", "https://api.cloudflare.com/client/v4/x", {}, None)
 
 
 def test_suspend_resume_remove(env):

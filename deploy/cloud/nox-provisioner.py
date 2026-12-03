@@ -82,6 +82,11 @@ class ProvisionError(Exception):
         super().__init__(redact(message)[:2000])
 
 
+class TransientError(ProvisionError):
+    """The request may not have reached the server or its answer was lost (timeout, connection error, 429/5xx):
+    worth repeating an idempotent call."""
+
+
 # ---- configuration --------------------------------------------------------------------------
 
 
@@ -104,6 +109,7 @@ class Config:
     cf_tunnel: str = ""
     cf_zone: str = ""
     cf_api: str = CF_API
+    cf_attempts: int = 4
     max_jobs: int = 5
 
     @classmethod
@@ -128,6 +134,7 @@ class Config:
             cf_tunnel=e.get("CF_TUNNEL_ID", ""),
             cf_zone=e.get("CF_ZONE_ID", ""),
             cf_api=e.get("CF_API_URL", CF_API).rstrip("/"),
+            cf_attempts=max(1, int(e.get("NOX_CF_ATTEMPTS", cls.cf_attempts))),
             max_jobs=int(e.get("NOX_MAX_JOBS_PER_RUN", cls.max_jobs)),
         )
 
@@ -164,8 +171,8 @@ def http_json(method: str, url: str, headers: dict, body: dict | None = None) ->
             status = resp.status
     except urllib.error.HTTPError as exc:
         raw, status = exc.read(), exc.code
-    except (urllib.error.URLError, OSError) as exc:
-        raise ProvisionError(f"{method} {urllib.parse.urlsplit(url).netloc}: {exc}") from None
+    except (urllib.error.URLError, OSError) as exc:  # timeouts are OSError (TimeoutError / socket.timeout)
+        raise TransientError(f"{method} {urllib.parse.urlsplit(url).netloc}: {getattr(exc, 'reason', exc)}") from None
     if not raw:
         return status, None
     try:
@@ -263,20 +270,44 @@ def drop_ingress(ingress: list[dict], host: str) -> tuple[list[dict], bool]:
     return rules, rules != [dict(r) for r in ingress]
 
 
+# pauses between attempts of a Cloudflare call (the last one repeats); with the 30 s read timeout four attempts
+# take at most about 2.5 minutes, far below the portal's job timeout
+CF_BACKOFF = (2.0, 5.0, 15.0)
+
+
 class Cloudflare:
     """Remotely managed tunnel (dashboard config): GET/PUT /accounts/{a}/cfd_tunnel/{t}/configurations,
-    DNS via /zones/{z}/dns_records. Token scopes: Account / Cloudflare Tunnel / Edit, Zone / DNS / Edit."""
+    DNS via /zones/{z}/dns_records. Token scopes: Account / Cloudflare Tunnel / Edit, Zone / DNS / Edit.
 
-    def __init__(self, cfg: Config, http: HttpFn = http_json):
-        self.cfg, self.http = cfg, http
+    A transient failure (timeout, connection error, 429, 5xx) of an idempotent call is repeated up to
+    cfg.cf_attempts times: one slow answer from api.cloudflare.com must not fail a job whose instance is
+    already running. POST is not repeated here; ensure_dns re-checks the records before posting again."""
+
+    def __init__(self, cfg: Config, http: HttpFn = http_json, sleep: Callable[[float], None] = time.sleep):
+        self.cfg, self.http, self.sleep = cfg, http, sleep
 
     def _call(self, method: str, path: str, body: dict | None = None) -> dict:
-        status, data = self.http(method, f"{self.cfg.cf_api}{path}",
-                                 {"Authorization": f"Bearer {self.cfg.cf_token}"}, body)
+        where = f"Cloudflare {method} {path.split('?')[0]}"
+        attempts = self.cfg.cf_attempts if method != "POST" else 1
+        for attempt in range(1, attempts + 1):
+            try:
+                status, data = self.http(method, f"{self.cfg.cf_api}{path}",
+                                         {"Authorization": f"Bearer {self.cfg.cf_token}"}, body)
+                transient = None if status != 429 and status < 500 else f"HTTP {status}"
+            except TransientError as exc:
+                status, data, transient = 0, None, str(exc)
+            if transient is None:
+                break
+            if attempt == attempts:
+                tries = f" ({attempts} attempts)" if attempts > 1 else ""
+                raise TransientError(f"{where}: {transient}{tries}")
+            pause = CF_BACKOFF[min(attempt, len(CF_BACKOFF)) - 1]
+            log(f"{where}: {transient}; attempt {attempt}/{attempts}, retrying in {pause:.0f}s")
+            self.sleep(pause)
         if not data or not data.get("success", False) or status >= 300:
             errors = (data or {}).get("errors") or []
             detail = "; ".join(f"{e.get('code')}: {e.get('message')}" for e in errors if isinstance(e, dict))
-            raise ProvisionError(f"Cloudflare {method} {path.split('?')[0]} -> HTTP {status} {detail}".strip())
+            raise ProvisionError(f"{where} -> HTTP {status} {detail}".strip())
         return data
 
     @property
@@ -308,9 +339,12 @@ class Cloudflare:
         query = urllib.parse.urlencode({"name.exact": host, "per_page": 50})
         return list(self._call("GET", f"/zones/{self.cfg.cf_zone}/dns_records?{query}").get("result") or [])
 
+    def _ours(self, records: list[dict]) -> list[dict]:
+        return [r for r in records if r.get("type") == "CNAME" and (r.get("content") or "").lower() == self.target]
+
     def ensure_dns(self, host: str) -> None:
         records = self._records(host)
-        ours = [r for r in records if r.get("type") == "CNAME" and (r.get("content") or "").lower() == self.target]
+        ours = self._ours(records)
         if ours:
             if not ours[0].get("proxied"):
                 self._call("PATCH", f"/zones/{self.cfg.cf_zone}/dns_records/{ours[0]['id']}", {"proxied": True})
@@ -322,9 +356,17 @@ class Cloudflare:
             kinds = ", ".join(sorted({str(r.get("type")) for r in records}))
             raise ProvisionError(f"DNS already has {kinds} record(s) for {host} that do not point to the tunnel; "
                                  "not touching them, fix in the Cloudflare dashboard")
-        self._call("POST", f"/zones/{self.cfg.cf_zone}/dns_records",
-                   {"type": "CNAME", "name": host, "content": self.target, "ttl": 1, "proxied": True,
-                    "comment": "Nox bot (nox-provisioner)"})
+        record = {"type": "CNAME", "name": host, "content": self.target, "ttl": 1, "proxied": True,
+                  "comment": "Nox bot (nox-provisioner)"}
+        try:
+            self._call("POST", f"/zones/{self.cfg.cf_zone}/dns_records", record)
+        except TransientError as exc:
+            # the record may have been created before the answer was lost: look before posting again
+            if self._ours(self._records(host)):
+                log(f"dns: CNAME {host} -> tunnel created (answer lost: {exc})")
+                return
+            log(f"dns: {exc}; posting the CNAME again")
+            self._call("POST", f"/zones/{self.cfg.cf_zone}/dns_records", record)
         log(f"dns: CNAME {host} -> tunnel created")
 
     def remove_route(self, host: str) -> None:
