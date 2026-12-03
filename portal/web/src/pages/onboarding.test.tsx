@@ -214,6 +214,23 @@ describe('Cabinet of an active Free bot', () => {
     expect(fetch.mock.calls.some(([url]) => String(url).includes('/api/me/setup-link'))).toBe(false)
   })
 
+  it('failed creation: no promise of an automatic retry, and the page picks up the restarted bot', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      let me: object = { ...ME, status: 'failed', admin_url: null }
+      mockFetch({ ...routes(ME), 'GET /api/me': () => json(me) })
+      renderAt('/cabinet', <Cabinet />)
+      expect(await screen.findByText('Создание бота задерживается')).toBeInTheDocument()
+      expect(screen.getByText(/Мы уже получили уведомление и запустим создание заново/)).toBeInTheDocument()
+      expect(screen.queryByText(/повторяем попытку/)).toBeNull()
+      me = ME  // staff started the job again and the bot is ready
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(await screen.findByRole('link', { name: /Открыть панель бота/ })).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('older bot (no owner from the account): plain panel address and the one-time link as before', async () => {
     mockFetch(routes({ ...ME, owner_preset: false }))
     renderAt('/cabinet', <Cabinet />)

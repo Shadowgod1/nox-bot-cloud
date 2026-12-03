@@ -441,8 +441,8 @@ function StatusView({ me, setMe }: { me: ClientMe; setMe: (me: ClientMe) => void
     case 'failed':
       return (
         <StateBlock icon={<Clock className={`${icon} text-warn`} />} title="Создание бота задерживается">
-          Что-то пошло не так при запуске, мы уже повторяем попытку. Страница обновится сама, как только бот будет готов.
-          Если это затянулось — напишите в поддержку.
+          При запуске бота произошла ошибка. Мы уже получили уведомление и запустим создание заново. Страница обновится
+          сама, как только бот будет готов. Если ждёте дольше пары часов — напишите в поддержку.
         </StateBlock>
       )
     case 'active':
@@ -535,9 +535,11 @@ export function Cabinet() {
   // refresh while the bot is being prepared
   useEffect(() => {
     if (me?.status === 'active') forgetBuildStart()
-    if (!me || !['approved', 'provisioning', 'payment_pending'].includes(me.status)) return
-    // while the bot is being created the page refreshes often, so «готово» shows up within seconds
-    const t = setInterval(() => void load(), me.status === 'payment_pending' ? 15000 : 3000)
+    if (!me || !['approved', 'provisioning', 'payment_pending', 'failed'].includes(me.status)) return
+    // while the bot is being created the page refreshes often, so «готово» shows up within seconds; a failed
+    // creation waits for staff to start it again, so it is checked less often
+    const slow = me.status === 'payment_pending' || me.status === 'failed'
+    const t = setInterval(() => void load(), slow ? 15000 : 3000)
     return () => clearInterval(t)
   }, [me, load])
 
