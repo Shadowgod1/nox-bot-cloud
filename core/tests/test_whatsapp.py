@@ -287,6 +287,28 @@ async def test_monitor_evolution_unreachable(pool):
     assert row["status"] == "close" and "unreachable" in row["last_error"]
 
 
+async def test_monitor_clears_unreachable_once_evolution_answers(evo, pool):
+    # cloud bot test2 (2026-12-03): core started before Evolution, wrote "evolution unreachable: ConnectError",
+    # and kept it for hours while Evolution answered "close" (no number linked yet)
+    fake, gw = evo
+    await pool.execute("INSERT INTO wa_instance(id, evo_name, status, last_error)"
+                       " VALUES (1, 'iler', 'close', 'evolution unreachable: ConnectError')")
+    fake.state = "close"
+    await monitor.check_once(gw)
+    row = await pool.fetchrow("SELECT status, last_error FROM wa_instance WHERE id=1")
+    assert row["status"] == "close" and row["last_error"] is None
+    # an error that still means something (the phone logged out) stays
+    await pool.execute("UPDATE wa_instance SET last_error = 'logged_out'")
+    await monitor.check_once(gw)
+    assert await pool.fetchval("SELECT last_error FROM wa_instance WHERE id=1") == "logged_out"
+    # and once the number is linked the old "unreachable" is gone too
+    await pool.execute("UPDATE wa_instance SET last_error = 'evolution unreachable: ConnectError'")
+    fake.state = "open"
+    await monitor.check_once(gw)
+    row = await pool.fetchrow("SELECT status, last_error FROM wa_instance WHERE id=1")
+    assert row["status"] == "open" and row["last_error"] is None
+
+
 # ---------- API ----------
 
 async def test_status_requires_auth(client):

@@ -137,12 +137,16 @@ async def check_once(gateway) -> dict:
         msg = str(e)
         state, error = "close", (msg if "unreachable" in msg else f"evolution unreachable: {msg}")[:500]
 
-    row = await get_pool().fetchrow("SELECT status, send_failures FROM wa_instance WHERE id = 1")
+    row = await get_pool().fetchrow("SELECT status, send_failures, last_error FROM wa_instance WHERE id = 1")
+    if error is _KEEP and row is not None and (row["last_error"] or "").startswith("evolution unreachable"):
+        # Evolution answered: an old "unreachable" (e.g. core started before Evolution) is no longer true;
+        # other errors (logged_out, send failures) still mean something and stay
+        error = None
     if state == "open":
         if row is not None and row["status"] == "degraded" and row["send_failures"] >= SEND_FAILURE_THRESHOLD:
             current = await set_status("degraded")
         else:
-            current = await set_status("open", seen=True)
+            current = await set_status("open", seen=True, last_error=error)
     else:
         current = await set_status(state if state in ("close", "connecting") else "close", last_error=error)
 
