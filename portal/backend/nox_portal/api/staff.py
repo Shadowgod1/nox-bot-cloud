@@ -181,7 +181,8 @@ async def _funnel(pool) -> Funnel:
         "  count(*) FILTER (WHERE EXISTS (SELECT 1 FROM payments p WHERE p.account_id = a.id AND p.amount_kzt > 0))"
         "    AS paid"
         " FROM accounts a LEFT JOIN bot_stats s ON s.account_id = a.id"
-        " WHERE a.created_at > now() - interval '30 days' AND NOT a.local_install",
+        # removed accounts are tests and cleanups, not clients who stopped on the way
+        " WHERE a.created_at > now() - interval '30 days' AND NOT a.local_install AND a.status <> 'removed'",
         list(WA_CONNECTED),
     )
     return Funnel(**dict(row))

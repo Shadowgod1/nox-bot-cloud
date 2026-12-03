@@ -162,6 +162,7 @@ async def test_daily_coins_and_funnel(client, pool, internal, other):
     await pool.execute("INSERT INTO payments(account_id, amount_kzt) VALUES ($1, 59990)", a)
     await internal.post("/internal/stats", json={"bots": [{"slug": "salon", **STATS}]})
     await register_verified(other)
+    await make_account(pool, slug="udalen", email="gone@example.kz", local=False, status="removed")  # not counted
     await staff_login(client, pool)
     body = (await client.get("/api/staff/bots")).json()
     daily = body["daily"]
