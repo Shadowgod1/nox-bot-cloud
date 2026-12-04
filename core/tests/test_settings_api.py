@@ -221,7 +221,8 @@ async def test_templates_list(owner):
     r = await owner.get("/api/templates")
     assert r.status_code == 200
     items = r.json()
-    assert {t["id"] for t in items} == {"computer_club", "beauty_salon", "clinic", "generic"}
+    assert {t["id"] for t in items} == {"computer_club", "beauty_salon", "clinic", "generic", "auto_service", "restaurant",
+                                       "fitness", "education", "hotel", "shop"}
     club = next(t for t in items if t["id"] == "computer_club")
     assert club["name"] == "Компьютерный клуб" and club["description"]
     first = club["fields"][0]

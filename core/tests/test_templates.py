@@ -7,7 +7,8 @@ import pytest
 from iler import templates_loader
 from iler.settings_models import BotSettings
 
-SHIPPED = ["beauty_salon", "clinic", "computer_club", "generic"]
+SHIPPED = ["auto_service", "beauty_salon", "clinic", "computer_club", "education", "fitness", "generic", "hotel",
+           "restaurant", "shop"]
 COMMON_RULES = ("create_booking_request", "handover_to_operator", "WhatsApp", "казах", "инструкции")
 
 
@@ -62,6 +63,31 @@ def test_computer_club_books_via_request_without_seat_lookup():
 def test_clinic_never_gives_medical_advice():
     p = templates_loader.load("clinic").prompt
     assert "диагноз" in p and "103" in p and "handover_to_operator" in p
+
+
+def test_auto_service_does_not_diagnose_remotely():
+    p = templates_loader.load("auto_service").prompt
+    assert "Не ставь диагноз" in p and "эвакуатор" in p and "«срочно»" in p
+
+
+def test_fitness_gives_no_training_or_medical_plans():
+    p = templates_loader.load("fitness").prompt
+    assert "не тренер и не врач" in p and "Не обещай результатов" in p
+
+
+@pytest.mark.parametrize("tid", ["restaurant", "hotel"])
+def test_guests_go_into_seats(tid):
+    assert "seats — количество гостей" in templates_loader.load(tid).prompt
+
+
+def test_restaurant_does_not_guarantee_allergens():
+    assert "не гарантируй отсутствие аллергенов" in templates_loader.load("restaurant").prompt
+
+
+@pytest.mark.parametrize("tid", ["shop", "hotel", "restaurant"])
+def test_no_availability_promises(tid):
+    p = templates_loader.load(tid).prompt
+    assert re.search(r"не видишь|не обещай, что товар есть", p)
 
 
 def test_renderer_sections_and_vars():

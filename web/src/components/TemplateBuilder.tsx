@@ -1,5 +1,8 @@
 import type { ComponentType } from 'react'
-import { BriefcaseBusiness, FileText, Gamepad2, Scissors, Stethoscope } from 'lucide-react'
+import {
+  BedDouble, BriefcaseBusiness, Car, Dumbbell, FileText, Gamepad2, GraduationCap, Scissors, ShoppingBag, Stethoscope,
+  UtensilsCrossed,
+} from 'lucide-react'
 import { api } from '../api/client'
 import type { TemplateField, TemplateMeta, TemplateRenderResult } from '../api/types'
 import { Field, Input, Textarea, cx } from './ui'
@@ -11,6 +14,12 @@ const ICONS: Record<string, ComponentType<{ className?: string; 'aria-hidden'?: 
   beauty_salon: Scissors,
   clinic: Stethoscope,
   generic: BriefcaseBusiness,
+  auto_service: Car,
+  restaurant: UtensilsCrossed,
+  fitness: Dumbbell,
+  education: GraduationCap,
+  hotel: BedDouble,
+  shop: ShoppingBag,
 }
 
 export const VALUE_MAX = 4000
