@@ -442,6 +442,23 @@ async def test_dashboard_forecast_stops_at_the_trial_end(client, pool, gw_mode):
     assert abs(coins["projected_month"] - (1000 + 96 * 5)) < 1, "the forecast counts only the days of the test"
 
 
+async def test_dashboard_survives_a_huge_balance(client, pool, gw_mode):
+    """An in-house bot with a billion coins and a period to 2099: no 'runs out on' date, no 500
+    (now + coins / pace used to overflow datetime)."""
+    r = await client.post("/api/setup/owner", json=OWNER, headers={"X-ILER-Setup-Token": "test-setup-token"})
+    assert r.status_code == 200
+    await pool.execute("INSERT INTO ai_requests(provider, model, input_tokens, output_tokens)"
+                       " VALUES ('anthropic', 'claude-sonnet-5-5', 500, 0)")  # 1 coin today
+    usage.invalidate()
+    gw_mode.set(coins_left=1_000_001_988, monthly_limit=120000, spent=11.14,
+                period_end="2099-12-30T19:00:00+00:00")
+    r = await client.get("/api/dashboard")
+    assert r.status_code == 200
+    coins = r.json()["coins"]
+    assert coins["remaining"] == 1_000_001_988 and coins["runs_out_on"] is None
+    assert coins["projected_month"] is not None
+
+
 async def test_dashboard_local_mode_has_no_gateway_fields(client, monkeypatch):
     r = await client.post("/api/setup/owner", json=OWNER, headers={"X-ILER-Setup-Token": "test-setup-token"})
     assert r.status_code == 200

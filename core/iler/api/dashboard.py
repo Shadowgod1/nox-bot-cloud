@@ -253,7 +253,8 @@ async def _gateway_coins(now: datetime, u: usage.MonthUsage) -> dict:
     if end is not None and end > now:
         days_left = (end - now).total_seconds() / 86400
         out["projected_month"] = round(spent + u.avg_per_day * days_left, 2)
-        if left > 0 and u.avg_per_day > 0:
+        # compare in days first: a huge balance (in-house bot) would overflow datetime as now + left / pace
+        if left > 0 and u.avg_per_day > 0 and left / u.avg_per_day < days_left:
             when = now + timedelta(days=left / u.avg_per_day)
             if when < end:
                 out["runs_out_on"] = when.astimezone(ZoneInfo(get_settings().tz)).date().isoformat()
