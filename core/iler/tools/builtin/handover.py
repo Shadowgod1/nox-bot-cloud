@@ -48,6 +48,10 @@ class HandoverToOperator:
                 + (f"\nДиалог: {link}" if link else ""),
                 key=f"handover:{ctx.conversation_id}:{ctx.extra.get('turn_id', '')}",
             )
+            from iler import webhooks
+
+            await webhooks.emit_handover(ctx.conversation_id, conv["phone"] or "", name, reason,
+                                         f"{ctx.conversation_id}:{ctx.extra.get('turn_id', '')}")
         return ToolResult(result)
 
 

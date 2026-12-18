@@ -2,7 +2,8 @@
 panel), followed up by the timeout worker. Shared by the API and the WhatsApp admin reply."""
 
 import logging
-from datetime import date as date_cls, datetime, timedelta
+from datetime import date as date_cls
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from pydantic import BaseModel
@@ -195,6 +196,9 @@ async def _announce(b: BookingRequest) -> None:
     from iler.notify import conversation_link
 
     await sender.notify_admins(admin_text(b, await conversation_link(b.conversation_id)), key=f"booking:{b.id}")
+    from iler import webhooks
+
+    await webhooks.emit_booking(b, "booking.created")
     _publish(b)
 
 
@@ -301,6 +305,9 @@ async def decide(booking_id: int, status: Literal["confirmed", "rejected"], note
         await sender.send_to_conversation(b.conversation_id, text, f"booking:{b.id}:{status}")
     except Exception:  # noqa: BLE001 - the decision stands; the operator sees the chat in the admin panel
         log.exception("could not message the client about booking %s", b.id)
+    from iler import webhooks
+
+    await webhooks.emit_booking(b, "booking.updated")
     _publish(b)
     return b
 

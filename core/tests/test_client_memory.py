@@ -399,7 +399,7 @@ async def test_migration_0006_on_a_database_with_old_data(tmp_path):
                            cid, BOOKING)
         await pool.execute("INSERT INTO messages(conversation_id, direction, author, text) VALUES ($1, 'in', 'client', 'Привет')", cid)
 
-        assert await migrate.run(pool) == ["0006_client_memory.sql"]
+        assert (await migrate.run(pool))[0] == "0006_client_memory.sql"  # later migrations follow it
         assert await migrate.run(pool) == []
         assert await pool.fetchval("SELECT count(*) FROM booking_requests WHERE status = 'confirmed'") == 1
         assert await pool.fetchval("SELECT text FROM messages") == "Привет"

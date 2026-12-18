@@ -7,6 +7,7 @@ any other string replaces it.
 
 import inspect
 import types
+from datetime import datetime
 from typing import Any, Callable, Literal, Union, get_args, get_origin
 
 from fastapi import APIRouter, Body, Depends
@@ -15,7 +16,13 @@ from pydantic import BaseModel, SecretStr, ValidationError, create_model
 from iler import settings_store
 from iler.auth.deps import User, audit, csrf_protect, current_user, require_owner
 from iler.errors import ApiError
-from iler.settings_models import BotSettings, LlmSettings, NotifySettings, SmtpSettings
+from iler.settings_models import (
+    BotSettings,
+    LlmSettings,
+    NotifySettings,
+    SmtpSettings,
+    WebhookSettings,
+)
 
 router = APIRouter(tags=["settings"])
 
@@ -110,6 +117,7 @@ def public_model(cls: type[BaseModel]) -> type[BaseModel]:
 
 LlmPublic = public_model(LlmSettings)
 NotifyPublic = public_model(NotifySettings)
+WebhookPublic = public_model(WebhookSettings)
 
 
 def _validated[T: BaseModel](cls: type[T], incoming: dict, stored: T) -> T:
@@ -430,3 +438,79 @@ async def post_notify_test(user: User = Depends(require_owner)):
         result.telegram = ChannelResult(ok=error is None, sent=sent, error=error)
     await audit(user.id, "settings.notify_tested", {})
     return result
+
+
+# --- webhook to the owner's CRM (iler.webhooks) ------------------------------------------------------
+
+def _webhook_out(w: WebhookSettings) -> dict:
+    """The secret is write-only: only "set" (a bare mask) or null."""
+    out = w.model_dump(mode="python")
+    out["secret"] = MASK if w.secret is not None else None
+    return out
+
+
+class WebhookTestResult(BaseModel):
+    ok: bool
+    status: int | None = None
+    error: str | None = None
+
+
+class WebhookDelivery(BaseModel):
+    id: int
+    event: str
+    status: str
+    attempts: int
+    last_status: int | None = None
+    last_error: str | None = None
+    created_at: datetime
+    sent_at: datetime | None = None
+    next_at: datetime
+
+
+class WebhookDeliveries(BaseModel):
+    items: list[WebhookDelivery]
+
+
+class WebhookRetryResult(BaseModel):
+    requeued: int
+
+
+@router.get("/api/settings/webhook", response_model=WebhookPublic)
+async def get_settings_webhook(_: User = Depends(require_owner)):
+    return _webhook_out(await settings_store.get("webhook", WebhookSettings))
+
+
+@router.put("/api/settings/webhook", response_model=WebhookPublic, dependencies=[Depends(csrf_protect)])
+async def put_settings_webhook(body: WebhookPublic, user: User = Depends(require_owner)):  # type: ignore[valid-type]
+    stored = await settings_store.get("webhook", WebhookSettings)
+    new = _validated(WebhookSettings, body.model_dump(exclude_unset=True), stored)
+    await settings_store.put("webhook", new)
+    await audit(user.id, "settings.webhook_updated", {"url": new.url, "events": new.events})
+    return _webhook_out(new)
+
+
+@router.post("/api/settings/webhook/test", response_model=WebhookTestResult, dependencies=[Depends(csrf_protect)])
+async def post_webhook_test(user: User = Depends(require_owner)):
+    """A signed `ping` to the saved address right now; the receiver should answer 2xx and store nothing."""
+    from iler import webhooks
+
+    status, error = await webhooks.ping(await settings_store.get("webhook", WebhookSettings))
+    await audit(user.id, "settings.webhook_tested", {"status": status})
+    return WebhookTestResult(ok=error is None, status=status, error=error)
+
+
+@router.get("/api/settings/webhook/deliveries", response_model=WebhookDeliveries)
+async def get_webhook_deliveries(_: User = Depends(require_owner)):
+    from iler import webhooks
+
+    return WebhookDeliveries(items=[WebhookDelivery(**r) for r in await webhooks.recent(30)])
+
+
+@router.post("/api/settings/webhook/retry", response_model=WebhookRetryResult, dependencies=[Depends(csrf_protect)])
+async def post_webhook_retry(user: User = Depends(require_owner)):
+    """Send the dead-lettered events again (after fixing the address or the secret)."""
+    from iler import webhooks
+
+    n = await webhooks.retry_failed()
+    await audit(user.id, "settings.webhook_retried", {"requeued": n})
+    return WebhookRetryResult(requeued=n)

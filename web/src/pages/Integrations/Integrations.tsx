@@ -7,6 +7,7 @@ import { SecretInput, secretPayload, secretState, type SecretState } from '../..
 import { Button, ErrorState, Field, Input, PageHeader, Panel, Spinner, Switch } from '../../components/ui'
 import { toast } from '../../components/toast'
 import { LeadNotifications } from '../../components/LeadNotifications'
+import { CrmWebhook } from '../../components/CrmWebhook'
 import { ru } from '../../i18n/ru'
 
 export function Integrations() {
@@ -23,8 +24,15 @@ export function Integrations() {
         >
           <LeadNotifications />
         </Panel>
-        <div className="min-w-0 2xl:col-start-1 2xl:row-start-1">
+        <div className="grid min-w-0 gap-5 2xl:col-start-1 2xl:row-start-1">
           <NotifyPanel />
+          <Panel
+            id="crm"
+            title="Заявки в CRM"
+            description="Бот отправляет заявки и передачи человеку в вашу CRM — там они появятся как новые обращения."
+          >
+            <CrmWebhook />
+          </Panel>
         </div>
       </div>
     </PageBody>

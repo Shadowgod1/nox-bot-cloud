@@ -557,3 +557,35 @@ export type ServerEvent =
   | { type: 'booking.updated'; data: { booking: Booking } }
   | { type: 'whatsapp.status'; data: WhatsAppStatus }
   | { type: 'bot.status'; data: BotPauseState }
+
+/* ---------- webhook to the owner's CRM ---------- */
+
+export type WebhookEvent = 'booking.created' | 'booking.updated' | 'handover.created'
+
+/** GET/PUT /api/settings/webhook */
+export interface WebhookSettings {
+  url: string
+  /** Write-only: "••••" when set, null when not. */
+  secret: SecretValue
+  events: WebhookEvent[]
+}
+
+/** POST /api/settings/webhook/test */
+export interface WebhookTestResult {
+  ok: boolean
+  status: number | null
+  error: string | null
+}
+
+/** GET /api/settings/webhook/deliveries */
+export interface WebhookDelivery {
+  id: number
+  event: string
+  status: 'pending' | 'sent' | 'failed'
+  attempts: number
+  last_status: number | null
+  last_error: string | null
+  created_at: string
+  sent_at: string | null
+  next_at: string
+}

@@ -276,6 +276,25 @@ SETTINGS_KEYS: dict[str, type[BaseModel]] = {
 }
 
 
+WEBHOOK_EVENTS = ("booking.created", "booking.updated", "handover.created")
+
+
+class WebhookSettings(BaseModel):
+    """Outgoing webhook to the owner's CRM (iler.webhooks). Empty url = off."""
+    url: str = Field("", max_length=500)
+    # HMAC-SHA256 key for X-ILER-Signature: write-only in the API, encrypted at rest
+    secret: SecretStr | None = None
+    events: list[Literal["booking.created", "booking.updated", "handover.created"]] = list(WEBHOOK_EVENTS)
+
+    @field_validator("url")
+    @classmethod
+    def _url(cls, v: str) -> str:
+        v = (v or "").strip()
+        if v and not re.fullmatch(r"https?://[^\s/?#]+(?:[/?#]\S*)?", v):
+            raise ValueError("Адрес вебхука должен начинаться с https://")
+        return v
+
+
 @dataclass
 class AllSettings:
     bot: BotSettings

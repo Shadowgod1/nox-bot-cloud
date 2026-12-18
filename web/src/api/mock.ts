@@ -576,6 +576,28 @@ on('POST', '/api/settings/notify/telegram/chats', async (_m, b) => {
   if (!/^\d{5,15}:[A-Za-z0-9_-]{20,}$/.test(token)) return json({ ok: false, chats: [], error: 'токен бота выглядит неверно: он вида 123456789:AA…' })
   return json({ ok: true, chats: [{ id: '501234567', title: 'Айгерим' }] })
 })
+let mockWebhook: { url: string; secret: string | null; events: string[] } = {
+  url: '',
+  secret: null,
+  events: ['booking.created', 'booking.updated', 'handover.created'],
+}
+const webhookOut = () => ({ ...mockWebhook, secret: mockWebhook.secret ? MASK : null })
+on('GET', '/api/settings/webhook', () => json(webhookOut()))
+on('PUT', '/api/settings/webhook', (_m, b) => {
+  mockWebhook = {
+    url: String(b.url ?? ''),
+    secret: applySecret(mockWebhook.secret, b.secret),
+    events: (b.events as string[]) ?? mockWebhook.events,
+  }
+  return json(webhookOut())
+})
+on('POST', '/api/settings/webhook/test', async () => {
+  await sleep(500)
+  if (!mockWebhook.url || !mockWebhook.secret) return json({ ok: false, status: null, error: 'укажите адрес и секрет' })
+  return json({ ok: true, status: 200, error: null })
+})
+on('GET', '/api/settings/webhook/deliveries', () => json({ items: [] }))
+on('POST', '/api/settings/webhook/retry', () => json({ requeued: 0 }))
 on('POST', '/api/settings/notify/test', async () => {
   await sleep(600)
   const tg = s.notify.telegram_bot_token && s.notify.telegram_chat_ids.length

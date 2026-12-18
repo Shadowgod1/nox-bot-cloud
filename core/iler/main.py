@@ -24,7 +24,7 @@ API_MODULES = [
     "settings", "test_chat", "templates", "system", "backups", "events", "knowledge",
 ]
 EXTRA_ROUTERS = ["iler.whatsapp.webhook", "iler.backup.internal_api"]
-WORKERS = ["inbound_retry", "wa_monitor", "outbound_reconcile", "booking_timeout", "backup_scheduler"]
+WORKERS = ["inbound_retry", "wa_monitor", "outbound_reconcile", "booking_timeout", "backup_scheduler", "webhook_delivery"]
 HOOKS = ["iler.engine.handler", "iler.bookings.admin_reply"]  # each exposes install()
 
 
