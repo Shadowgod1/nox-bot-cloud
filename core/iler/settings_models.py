@@ -125,11 +125,15 @@ class BotSettings(BaseModel):
     # onboarding/knowledge
     services: list[ServiceItem] = Field(default_factory=list, max_length=SERVICES_MAX)
     staff: list[StaffMember] = Field(default_factory=list, max_length=STAFF_MAX)
-    # voice message without text: ask to write in text, or hand the conversation to the operator
-    voice_mode: Literal["ask_text", "handover"] = "ask_text"
+    # voice message without text: transcribe it and answer (Gemini; engine.media_read), ask to write in
+    # text, or hand the conversation to the operator. When transcription is impossible (no Gemini, too
+    # long, an error) "transcribe" falls back to "ask_text".
+    voice_mode: Literal["transcribe", "ask_text", "handover"] = "transcribe"
     voice_message: str = Field(VOICE_MESSAGE_DEFAULT, max_length=500)
-    # photo / video: thank and hand over to the operator (default), or only reply
-    photo_mode: Literal["handover", "reply"] = "handover"
+    # photo: the bot looks at it and answers (the model sees the picture), or thanks and hands over to the
+    # operator, or only thanks. Video is never read: "read" treats it as "handover"; so does a photo
+    # that could not be downloaded.
+    photo_mode: Literal["read", "handover", "reply"] = "read"
     photo_message: str = Field(PHOTO_MESSAGE_DEFAULT, max_length=500)
 
     @field_validator("services", mode="before")

@@ -20,6 +20,12 @@ _MEDIA = {
     "contactsArrayMessage": "contact",
 }
 _IGNORED_SUFFIXES = ("@broadcast", "@newsletter")
+# media the bot reads itself (engine.media_read): the message is kept as ``media["wa"]`` so Evolution can
+# download it later (/chat/getBase64FromMediaMessage with the full message: no copy in Evolution's DB needed)
+DOWNLOADABLE = {"audio", "image"}
+WA_HANDLE = "wa"
+_WA_DROP = ("jpegThumbnail", "waveform", "contextInfo", "thumbnailDirectPath", "thumbnailSha256",
+            "thumbnailEncSha256", "scansSidecar", "scanLengths", "midQualityFileSha256")
 
 
 def event_name(payload: dict) -> str:
@@ -41,6 +47,19 @@ def _unwrap(message: dict) -> dict:
         else:
             return message
     return message
+
+
+def _download_handle(key: dict, inner: dict, kind: str) -> dict | None:
+    """The key and the media part of the message, as Evolution needs them to download the file."""
+    for name, k in _MEDIA.items():
+        part = inner.get(name)
+        if k == kind and isinstance(part, dict):
+            slim = {f: v for f, v in part.items() if f not in _WA_DROP}
+            if not slim.get("mediaKey") and not slim.get("url") and not slim.get("directPath"):
+                return None
+            return {"key": {f: key[f] for f in ("id", "remoteJid", "fromMe", "participant") if f in key},
+                    "message": {name: slim}}
+    return None
 
 
 def _text_and_media(message: dict) -> tuple[str, dict | None]:
@@ -133,7 +152,12 @@ def parse_upsert(payload: dict, received_at: datetime | None = None) -> Incoming
     message = data.get("message")
     if not isinstance(message, dict):
         return None
-    text, media = _text_and_media(_unwrap(message))
+    inner = _unwrap(message)
+    text, media = _text_and_media(inner)
+    if media is not None and media["type"] in DOWNLOADABLE:
+        handle = _download_handle(key, inner, media["type"])
+        if handle:
+            media[WA_HANDLE] = handle
     if not text and media is None:
         return None  # reaction, protocol message, key distribution, poll update, ...
 

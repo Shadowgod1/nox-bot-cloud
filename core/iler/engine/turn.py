@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from iler import reply_rules, settings_store, usage
 from iler.config import brand_company, brand_name, gateway_mode, get_settings
-from iler.engine import admission, client_memory, media, prompt, sender, store
+from iler.engine import admission, client_memory, media, media_read, prompt, sender, store
 from iler.engine.pii import PiiMasker, mask_phone_for_log, one_line
 from iler.llm import router
 from iler.llm.base import ChatMessage, LlmError
@@ -190,11 +190,22 @@ async def run_turn(conversation_id: int | None, *, dry_run: bool = False,
                 return TurnOutcome()
             await sender.send_reply(conversation_id, parts, turn_id=turn_id)
             return TurnOutcome(reply_parts=parts)
+        try:
+            prepared = await media_read.prepare(conversation_id, rows, bot, all_settings.llm)
+        except usage.CoinsExhausted as e:
+            await _handover_no_coins(conv, turn_id, suspended=isinstance(e, usage.AccessSuspended))
+            return TurnOutcome(handed_over=True)
+        except Exception:  # noqa: BLE001 - unread media falls back to the fixed replies below
+            log.exception("conversation %s: reading voice / photo failed", conversation_id)
+            prepared = media_read.Prepared([dict(r) for r in rows])
+        rows = prepared.rows
         pending, earlier = media.pending_from_rows(rows)
         media_decision = media.decide(pending, bot, earlier)
         if media_decision is not None:
             return await _media_reply(conv, media_decision, bot, turn_id)
         chat = prompt.history_from_rows(rows)
+        if prepared.images and chat and chat[-1].role == "user":
+            chat[-1] = ChatMessage(role="user", content=chat[-1].content, images=prepared.images)
         try:
             card = await client_memory.load_card(conv, window_start=rows[0]["created_at"], now=now, tz=tz)
         except Exception:  # noqa: BLE001 - the card is a hint: the bot still answers without it
@@ -207,7 +218,8 @@ async def run_turn(conversation_id: int | None, *, dry_run: bool = False,
     # the card is masked with the same masker as the dialogue (it sits in the system message, which is not)
     messages = prompt.build_messages(bot, chat, now_local, tz_name, client_name,
                                      client_card=masker.mask(client_memory.card_text(card)))
-    messages = [messages[0]] + [ChatMessage(role=m.role, content=masker.mask(m.content)) for m in messages[1:]]
+    messages = [messages[0]] + [ChatMessage(role=m.role, content=masker.mask(m.content), images=m.images)
+                                for m in messages[1:]]
     tools = [_PiiRestoringTool(t, masker) for t in registry.enabled_tools(all_settings)]
     ctx = ToolContext(
         conversation_id=conversation_id,

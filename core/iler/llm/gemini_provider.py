@@ -72,7 +72,8 @@ class GeminiProvider:
             if m.role == "system":
                 system.append(m.content)
             elif m.role == "user":
-                contents.append(types.Content(role="user", parts=[types.Part(text=m.content)]))
+                parts_in = [types.Part.from_bytes(data=img.data, mime_type=img.mime) for img in m.images or []]
+                contents.append(types.Content(role="user", parts=[*parts_in, types.Part(text=m.content or "(фото)")]))
             elif m.role == "assistant":
                 parts: list[types.Part] = []
                 if m.content:

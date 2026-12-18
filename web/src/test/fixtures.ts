@@ -30,9 +30,9 @@ export const BOT: BotSettings = {
   no_coins_message: 'Спасибо за сообщение! Сейчас подключится менеджер и ответит вам.',
   services: [],
   staff: [],
-  voice_mode: 'ask_text',
+  voice_mode: 'transcribe',
   voice_message: 'Пока не могу прослушать голосовое, напишите, пожалуйста, текстом 🙏',
-  photo_mode: 'handover',
+  photo_mode: 'read',
   photo_message: 'Спасибо! Передам фото мастеру, он подскажет.',
   // reply rules
   new_contacts_only: false,

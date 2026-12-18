@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { ArrowLeft, Bot, Hand, Send, UserRound } from 'lucide-react'
+import { ArrowLeft, Bot, Hand, Image as ImageIcon, Mic, Paperclip, Send, UserRound } from 'lucide-react'
 import { api } from '../../api/client'
 import type { Conversation, Message, Ok, Page } from '../../api/types'
 import { useEvent } from '../../hooks/useEvents'
@@ -279,8 +279,29 @@ export function ChatView({ conversationId, conversation, onConversation }: Props
   )
 }
 
+const MEDIA_LABEL: Record<string, string> = {
+  audio: 'Голосовое', image: 'Фото', video: 'Видео', document: 'Документ', sticker: 'Стикер',
+  location: 'Геопозиция', contact: 'Контакт',
+}
+const NOT_HEARD: Record<string, string> = {
+  too_long: 'длиннее 3 минут, не расшифровано', no_speech: 'речи не слышно', error: 'не удалось расшифровать',
+  no_file: 'не удалось расшифровать',
+}
+
+/** What the attachment of a message was, and what the bot heard in a voice message (core engine.media_read). */
+export function mediaNote(media: Message['media']): { type: string; label: string; transcript: string; note: string } | null {
+  if (!media || Array.isArray(media)) return null
+  const type = String(media.type ?? '')
+  const label = MEDIA_LABEL[type]
+  if (!label) return null
+  const transcript = typeof media.transcript === 'string' ? media.transcript.trim() : ''
+  const failed = typeof media.transcript_failed === 'string' ? NOT_HEARD[media.transcript_failed] ?? '' : ''
+  return { type, label, transcript, note: transcript ? 'расшифровка' : failed }
+}
+
 function MessageBubble({ m, showAuthor }: { m: Message; showAuthor: boolean }) {
   const mine = m.direction === 'out'
+  const note = mediaNote(m.media)
   if (m.author === 'system') {
     return <p className="my-1 text-center text-[12px] text-ink-3">{m.text}</p>
   }
@@ -298,7 +319,15 @@ function MessageBubble({ m, showAuthor }: { m: Message; showAuthor: boolean }) {
           mine && m.author === 'operator' && 'rounded-tr-[4px] bg-operator text-ink',
         )}
       >
-        {m.text || <span className="text-ink-3 italic">вложение</span>}
+        {note && (
+          <span className="flex items-center gap-1.5 text-[12px] text-ink-3">
+            {note.type === 'audio' ? <Mic className="size-3.5" aria-hidden /> : note.type === 'image' ? <ImageIcon className="size-3.5" aria-hidden /> : <Paperclip className="size-3.5" aria-hidden />}
+            {note.label}
+            {note.note && <span>· {note.note}</span>}
+          </span>
+        )}
+        {note?.transcript && <span className="block italic">«{note.transcript}»</span>}
+        {m.text || (!note && <span className="text-ink-3 italic">вложение</span>)}
         <span className="tabular ml-2 inline-block translate-y-0.5 text-[11px] text-ink-3">{formatTime(m.created_at)}</span>
       </div>
     </div>

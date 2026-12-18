@@ -6,6 +6,8 @@ Rules (spec section 11):
 - send failures are reported to the connection monitor (a half-open session still says `open`).
 """
 
+import base64
+import binascii
 import logging
 import re
 from typing import Literal
@@ -185,6 +187,19 @@ class EvolutionGateway:
         if not code:
             raise EvolutionError("evolution returned no pairing code")
         return str(code)
+
+    async def download_media(self, handle: dict) -> tuple[bytes, str]:
+        """Bytes and mime type of an incoming media message. ``handle`` is ``media["wa"]`` from
+        ``parse``: the key and the media part, so Evolution downloads it without its own message store."""
+        r = await self._request("POST", f"/chat/getBase64FromMediaMessage/{self.instance}",
+                                json={"message": handle, "convertToMp4": False}, timeout=60)
+        try:
+            data = r.json()
+            raw = base64.b64decode(data["base64"])
+        except (ValueError, KeyError, TypeError, binascii.Error) as e:
+            raise EvolutionError(f"unexpected getBase64FromMediaMessage answer: {r.text[:200]}") from e
+        mime = str(data.get("mimetype") or "").split(";", 1)[0].strip().lower()
+        return raw, mime
 
     async def logout(self) -> None:
         try:

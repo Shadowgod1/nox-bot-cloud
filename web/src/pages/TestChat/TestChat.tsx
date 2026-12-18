@@ -30,13 +30,16 @@ const DEFAULT_SUGGESTIONS = ['Сколько стоят ваши услуги?',
 /** core/iler/api/test_chat.py: one message up to 4000 characters, a dialogue up to 50 messages. */
 export const MAX_MESSAGE = 4000
 const MAX_TURNS = 50
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024  // core engine.media_read.IMAGE_MAX_BYTES
 const MEDIA_LABEL: Record<TestMedia, string> = { audio: 'Голосовое сообщение', image: 'Фото' }
 
 /** A test-chat entry as core expects it. Bot replies echo their tool calls (without results), so the client
  * card of the test dialogue knows about a booking or a fact from an earlier reply; a failed call is marked. */
-export function toTurn({ role, content, media, tool_calls }: Entry): ChatTurn {
+export function toTurn({ role, content, media, image, tool_calls }: Entry, withImage = false): ChatTurn {
   const text = content.length > MAX_MESSAGE ? content.slice(0, MAX_MESSAGE) : content  // a very long bot reply
   const turn: ChatTurn = media ? { role, content: text, media } : { role, content: text }
+  // the picture goes only with the message being answered: earlier photos stay "[изображение]" as in WhatsApp
+  if (withImage && image && media === 'image') turn.image = image
   if (role === 'assistant' && tool_calls?.length) {
     turn.tool_calls = tool_calls.slice(0, 8).map((c) => ({
       name: c.name,
@@ -56,6 +59,8 @@ export function TestChat({ embedded = false }: { embedded?: boolean }) {
   const [entries, setEntries] = useState<Entry[]>([])
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
+  const [photoError, setPhotoError] = useState('')
+  const photoInput = useRef<HTMLInputElement>(null)
   const logRef = useRef<HTMLDivElement>(null)
 
   useLayoutEffect(() => {
@@ -67,10 +72,10 @@ export function TestChat({ embedded = false }: { embedded?: boolean }) {
   const spent = entries.reduce((sum, e) => sum + (e.coins ?? 0), 0)
   const notConfigured = bot.data ? !bot.data.prompt.trim() : false
 
-  async function send(raw: string, media?: TestMedia) {
+  async function send(raw: string, media?: TestMedia, image?: string) {
     const t = raw.trim()
     if ((!t && !media) || busy || t.length > MAX_MESSAGE) return
-    const turn: Entry = media ? { role: 'user', content: t, media } : { role: 'user', content: t }
+    const turn: Entry = media ? { role: 'user', content: t, media, ...(image ? { image } : {}) } : { role: 'user', content: t }
     // failed exchanges stay on screen but never go back to core: one bad message must not break the chat
     const history: Entry[] = [...entries.filter((e) => !e.failed), turn]
     setEntries((e) => [...e, turn])
@@ -79,7 +84,7 @@ export function TestChat({ embedded = false }: { embedded?: boolean }) {
     try {
       const res = await api.post<TestChatResponse>(
         '/api/test-chat',
-        { messages: history.slice(-MAX_TURNS).map(toTurn) },
+        { messages: history.slice(-MAX_TURNS).map((e, i, all) => toTurn(e, i === all.length - 1)) },
         { silent: true },
       )
       setEntries((e) => [
@@ -95,6 +100,25 @@ export function TestChat({ embedded = false }: { embedded?: boolean }) {
     } finally {
       setBusy(false)
     }
+  }
+
+  async function sendPhoto(file: File) {
+    if (file.size > MAX_PHOTO_BYTES) {
+      setPhotoError('Фото больше 5 МБ: уменьшите его')
+      return
+    }
+    setPhotoError('')
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result))
+      reader.onerror = () => reject(reader.error)
+      reader.readAsDataURL(file)
+    }).catch(() => '')
+    if (!dataUrl) {
+      setPhotoError('Не удалось прочитать файл')
+      return
+    }
+    await send(text, 'image', dataUrl)
   }
 
   const reset = (
@@ -150,7 +174,7 @@ export function TestChat({ embedded = false }: { embedded?: boolean }) {
               </EmptyState>
             ) : (
               <EmptyState title="Напишите боту как клиентка" icon={<FlaskConical className="size-5" />}>
-                Спросите про цены, мастеров и запись. Можно проверить и голосовое или фото — увидите, что бот ответит. Под ответами видно, какие действия он выполнил.
+                Спросите про цены, мастеров и запись. Можно проверить и голосовое (напишите, что клиент сказал бы голосом) или приложить настоящее фото — бот его увидит. Под ответами видно, какие действия он выполнил.
               </EmptyState>
             ))}
           {entries.map((e, i) =>
@@ -160,8 +184,10 @@ export function TestChat({ embedded = false }: { embedded?: boolean }) {
                   <span className="flex items-center gap-1.5 text-ink-2">
                     {e.media === 'audio' ? <Mic className="size-3.5" aria-hidden /> : <ImageIcon className="size-3.5" aria-hidden />}
                     {MEDIA_LABEL[e.media]}
+                    {e.media === 'audio' && e.content && <span>· что сказал клиент</span>}
                   </span>
                 )}
+                {e.image && <img src={e.image} alt="Фото клиента" className="my-1 max-h-48 rounded-[8px]" />}
                 {e.content}
               </div>
             ) : (
@@ -260,21 +286,35 @@ export function TestChat({ embedded = false }: { embedded?: boolean }) {
             <button
               type="button"
               disabled={busy || notConfigured}
-              onClick={() => void send('', 'audio')}
+              onClick={() => void send(text, 'audio')}
+              title="Текст в поле — это то, что клиент сказал голосом"
               className="inline-flex items-center gap-1 rounded-full border border-line px-2 py-0.5 hover:border-line-strong hover:text-ink disabled:opacity-50"
             >
               <Mic className="size-3" aria-hidden />
-              голосовое
+              голосовое{text.trim() ? ' с этим текстом' : ''}
             </button>
             <button
               type="button"
               disabled={busy || notConfigured}
-              onClick={() => void send(text, 'image')}
+              onClick={() => photoInput.current?.click()}
               className="inline-flex items-center gap-1 rounded-full border border-line px-2 py-0.5 hover:border-line-strong hover:text-ink disabled:opacity-50"
             >
               <ImageIcon className="size-3" aria-hidden />
               фото{text.trim() ? ' с подписью' : ''}
             </button>
+            <input
+              ref={photoInput}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/gif"
+              className="hidden"
+              aria-label="Фото от клиента"
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                e.target.value = ''
+                if (file) void sendPhoto(file)
+              }}
+            />
+            {photoError && <span role="alert" className="text-danger">{photoError}</span>}
           </div>
         </div>
       </form>

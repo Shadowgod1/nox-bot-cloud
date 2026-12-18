@@ -18,9 +18,18 @@ def conv_dict(row) -> dict:
                                       "last_message_at", "unread", "created_at")}
 
 
+def public_media(media):
+    """Message media as the admin UI sees it: without the WhatsApp download handle (media keys)."""
+    if isinstance(media, dict) and "wa" in media:
+        return {k: v for k, v in media.items() if k != "wa"}
+    return media
+
+
 def msg_dict(row) -> dict:
-    return {k: _iso(row[k]) for k in ("id", "conversation_id", "direction", "author", "text", "media",
-                                      "evo_message_id", "created_at")}
+    out = {k: _iso(row[k]) for k in ("id", "conversation_id", "direction", "author", "text", "media",
+                                     "evo_message_id", "created_at")}
+    out["media"] = public_media(out["media"])
+    return out
 
 
 async def get_conversation(conversation_id: int):
@@ -68,6 +77,15 @@ async def insert_message(conversation_id: int, direction: str, author: str, text
         await pool.execute("UPDATE conversations SET last_message_at = now() WHERE id = $1", conversation_id)
     if publish:
         events.publish("message.new", {"conversation_id": conversation_id, "message": msg_dict(row)})
+    return row
+
+
+async def update_media(message_id: int, media: dict, *, publish: bool = True):
+    """Replace a message's media (a voice transcript was added); the admin UI gets the updated message."""
+    row = await get_pool().fetchrow(f"UPDATE messages SET media = $2 WHERE id = $1 RETURNING {MSG_COLS}",
+                                    message_id, media)
+    if row is not None and publish:
+        events.publish("message.new", {"conversation_id": row["conversation_id"], "message": msg_dict(row)})
     return row
 
 

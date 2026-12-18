@@ -16,11 +16,20 @@ class ToolCall:
 
 
 @dataclass
+class ChatImage:
+    """A picture the client sent, passed to the model with the user message (engine.media_read)."""
+
+    mime: str
+    data: bytes
+
+
+@dataclass
 class ChatMessage:
     role: Literal["system", "user", "assistant", "tool"]
     content: str
     tool_call_id: str | None = None
     tool_calls: list[ToolCall] | None = None
+    images: list[ChatImage] | None = None  # user messages only
 
 
 # Separates the stable system prompt from its per-request tail (the current time): the Anthropic provider

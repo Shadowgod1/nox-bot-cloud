@@ -27,6 +27,8 @@ class FakeGateway:
         self.presence: list[tuple[str, str, int]] = []
         self.fail: Exception | None = None
         self._n = 0
+        self.media: dict[str, tuple[bytes, str]] = {}  # message id -> (bytes, mime) for download_media
+        self.downloads: list[str] = []
 
     def texts(self, jid: str | None = None) -> list[str]:
         return [t for j, t in self.sent if jid is None or j == jid]
@@ -55,6 +57,15 @@ class FakeGateway:
 
     async def ensure_instance(self, webhook_url: str) -> None:
         return None
+
+    async def download_media(self, handle: dict) -> tuple[bytes, str]:
+        msg_id = str((handle.get("key") or {}).get("id"))
+        self.downloads.append(msg_id)
+        if msg_id not in self.media:
+            from iler.whatsapp.evolution import EvolutionError
+
+            raise EvolutionError("no such media", 400)
+        return self.media[msg_id]
 
 
 CLIENT_PHONE = "77010000001"

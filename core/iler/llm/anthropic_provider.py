@@ -14,6 +14,7 @@ Notes for the Claude 5.5 models (the bot uses Sonnet 5.5 or Haiku 5.5):
   mid-conversation system message, so neither the head nor the earlier dialogue ever changes.
 """
 
+import base64
 import time
 from collections import OrderedDict
 
@@ -160,6 +161,11 @@ class AnthropicProvider:
                 content = self._assistant_content(m)
                 if content:
                     out.append({"role": "assistant", "content": content})
+            elif m.images:
+                blocks = [{"type": "image", "source": {"type": "base64", "media_type": img.mime,
+                                                       "data": base64.b64encode(img.data).decode()}}
+                          for img in m.images]
+                out.append({"role": "user", "content": [*blocks, {"type": "text", "text": m.content or "(фото)"}]})
             elif m.content:
                 out.append({"role": "user", "content": m.content})
         while out and out[0]["role"] != "user":  # the API requires the dialogue to start with the user

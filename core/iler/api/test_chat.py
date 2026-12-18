@@ -1,13 +1,18 @@
 """Test chat (spec section 6.7): talk to the bot without WhatsApp. Runs a dry-run turn on the supplied history;
 nothing is written to conversations/messages and nothing is sent to WhatsApp.
 
-A client message may simulate a voice message or a photo (``media``): the bot then answers exactly as it would
-in WhatsApp (engine.media), without calling the LLM. ``usage`` is the LLM spend of this reply in coins, from
+A client message may simulate a voice message or a photo (``media``). A voice message with text stands for
+a transcribed one (``voice_mode="transcribe"``): the text is what the client said. A photo may carry the
+picture itself (``image``, a data URL): with ``photo_mode="read"`` the model sees it. Everything else gets the
+fixed reply exactly as in WhatsApp (engine.media), without calling the LLM. ``usage`` is the LLM spend of this reply in coins, from
 the provider's token usage (the LLM gateway passes it through); it counts towards the install's spend.
 """
 
+import base64
+import binascii
 import json
 import logging
+import re
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends
@@ -20,6 +25,27 @@ from iler.errors import ApiError
 log = logging.getLogger("iler.api.test_chat")
 
 router = APIRouter(tags=["test-chat"])
+
+IMAGE_DATA_URL_MAX = 7_000_100  # a 5 MB picture in base64 plus the prefix
+_DATA_URL = re.compile(r"^data:(image/[a-z0-9.+-]+);base64,(.*)$", re.IGNORECASE | re.DOTALL)
+
+
+def _decode_image(value: str):
+    """data URL -> ChatImage, or ApiError 422."""
+    from iler.engine.media_read import IMAGE_MAX_BYTES, IMAGE_MIMES
+    from iler.llm.base import ChatImage
+
+    m = _DATA_URL.match(value or "")
+    mime = (m.group(1).lower() if m else "")
+    try:
+        data = base64.b64decode(m.group(2), validate=True) if m else b""
+    except (binascii.Error, ValueError):
+        data = b""
+    if mime not in IMAGE_MIMES or not data:
+        raise ApiError(422, "bad_image", "Фото не прочитано: нужен JPEG, PNG, WebP или GIF")
+    if len(data) > IMAGE_MAX_BYTES:
+        raise ApiError(422, "bad_image", "Фото больше 5 МБ: уменьшите его")
+    return ChatImage(mime=mime, data=data)
 
 
 class TestChatToolCall(BaseModel):
@@ -42,6 +68,7 @@ class TestChatMessage(BaseModel):
     role: Literal["user", "assistant"]
     content: str = Field("", max_length=4000)
     media: Literal["audio", "image", "video"] | None = None  # simulated attachment of a client message
+    image: str | None = Field(None, max_length=IMAGE_DATA_URL_MAX)  # data:image/...;base64,... of a photo
     tool_calls: list[TestChatToolCall] | None = Field(None, max_length=8)  # assistant messages only
 
     @model_validator(mode="after")
@@ -50,6 +77,8 @@ class TestChatMessage(BaseModel):
             raise ValueError("message must have text or media")
         if self.tool_calls and self.role != "assistant":
             raise ValueError("only assistant messages carry tool calls")
+        if self.image is not None and (self.role != "user" or self.media != "image"):
+            raise ValueError("only a client photo carries an image")
         return self
 
 
@@ -83,6 +112,7 @@ async def post_test_chat(body: TestChatRequest, _user: User = Depends(current_us
     from iler.engine import media, prompt
     from iler.engine.prompt import BotNotConfigured
     from iler.engine.turn import run_turn  # lazy: engine is optional at import time
+    from iler.llm import transcribe
     from iler.llm.base import ChatMessage, LlmError, ToolCall, public_error, rejected_providers
     from iler.settings_models import BotSettings
     from iler.usage import AccessSuspended, CoinsExhausted
@@ -91,21 +121,39 @@ async def post_test_chat(body: TestChatRequest, _user: User = Depends(current_us
     idx = len(body.messages)
     while idx > 0 and body.messages[idx - 1].role == "user":
         idx -= 1
-    pending = [(m.content, m.media) for m in body.messages[idx:]]
-    earlier = [m.content for m in body.messages[:idx] if m.role == "user" and m.content]
+    hears = bot.voice_mode == "transcribe" and transcribe.available()
+    images = []
+
+    def as_sent(m, pending: bool) -> tuple[str, dict | None]:
+        """(text, media) as engine.media_read would leave the message in WhatsApp."""
+        if not m.media:
+            return m.content, None
+        if m.media == "audio" and m.content.strip() and hears:
+            return "", {"type": "audio", "transcript": m.content.strip()}
+        if m.media == "image" and m.image and bot.photo_mode == "read":
+            if pending:
+                images.append(_decode_image(m.image))
+            return m.content, {"type": "image", "seen": True}
+        return m.content, {"type": m.media}
+
+    sent = [as_sent(m, i >= idx) for i, m in enumerate(body.messages)]
+    pending = sent[idx:]
+    earlier = [t for (t, _), m in zip(sent[:idx], body.messages[:idx], strict=True) if m.role == "user" and t]
     decision = media.decide(pending, bot, earlier) if bot.prompt.strip() else None
     if decision is not None:
         return {"reply": decision.reply, "tool_calls": [], "handed_over": decision.handover, "usage": None}
 
     history = [
         ChatMessage(
-            role=m.role, content=prompt.message_text(m.content, {"type": m.media} if m.media else None),
+            role=m.role, content=prompt.message_text(*sent[i]),
             # successful calls only: the card shows what the dialogue actually did (the prompt drops them)
             tool_calls=[ToolCall(id=f"t{i}-{j}", name=c.name, arguments=c.args)
                         for j, c in enumerate(m.tool_calls or []) if not c.error] or None,
         )
         for i, m in enumerate(body.messages)
     ]
+    if images:
+        history[-1] = ChatMessage(role="user", content=history[-1].content, images=images)
     try:
         outcome = await run_turn(None, dry_run=True, history=history)
     except BotNotConfigured as e:

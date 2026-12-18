@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { MAX_MESSAGE, TestChat } from './TestChat'
@@ -77,14 +77,39 @@ describe('Тестовый чат', () => {
     expect(body.messages[0]).toEqual({ role: 'user', content: '', media: 'audio' })
   })
 
-  it('sends a photo with the typed caption', async () => {
+  it('sends a real photo with the typed caption; earlier photos go without the picture', async () => {
     const user = userEvent.setup()
-    const fetchMock = renderChat(() => ({ reply: 'Спасибо! Передам фото мастеру.', tool_calls: [], handed_over: true, usage: null }))
+    const fetchMock = renderChat(() => ({ reply: 'Красивый дизайн, сделаем!', tool_calls: [], usage: null }))
     await user.type(await screen.findByLabelText('Сообщение боту'), 'хочу такой дизайн')
-    await user.click(screen.getByRole('button', { name: 'фото с подписью' }))
-    await screen.findByText('Спасибо! Передам фото мастеру.')
+    const file = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'nails.jpg', { type: 'image/jpeg' })
+    await user.upload(screen.getByLabelText('Фото от клиента'), file)
+    await screen.findByText('Красивый дизайн, сделаем!')
+    expect(screen.getByAltText('Фото клиента')).toBeInTheDocument()
+    const first = JSON.parse(String((callsTo(fetchMock, 'POST', '/api/test-chat')[0][1] as RequestInit).body))
+    expect(first.messages[0]).toEqual({ role: 'user', content: 'хочу такой дизайн', media: 'image', image: 'data:image/jpeg;base64,/9j/' })
+    await user.type(screen.getByLabelText('Сообщение боту'), 'а сколько?{Enter}')
+    await waitFor(() => expect(callsTo(fetchMock, 'POST', '/api/test-chat')).toHaveLength(2))
+    const second = JSON.parse(String((callsTo(fetchMock, 'POST', '/api/test-chat')[1][1] as RequestInit).body))
+    expect(second.messages[0]).toEqual({ role: 'user', content: 'хочу такой дизайн', media: 'image' })
+  })
+
+  it('a photo over 5 MB is not sent', async () => {
+    const user = userEvent.setup()
+    const fetchMock = renderChat(() => ({ reply: 'нет', tool_calls: [], usage: null }))
+    const big = new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'big.jpg', { type: 'image/jpeg' })
+    await user.upload(await screen.findByLabelText('Фото от клиента'), big)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Фото больше 5 МБ')
+    expect(callsTo(fetchMock, 'POST', '/api/test-chat')).toHaveLength(0)
+  })
+
+  it('a voice message carries what the client said', async () => {
+    const user = userEvent.setup()
+    const fetchMock = renderChat(() => ({ reply: 'Иә, ертең 18:00 бос.', tool_calls: [], usage: null }))
+    await user.type(await screen.findByLabelText('Сообщение боту'), 'ертең кешке бола ма')
+    await user.click(screen.getByRole('button', { name: 'голосовое с этим текстом' }))
+    await screen.findByText('Иә, ертең 18:00 бос.')
     const body = JSON.parse(String((callsTo(fetchMock, 'POST', '/api/test-chat')[0][1] as RequestInit).body))
-    expect(body.messages[0]).toEqual({ role: 'user', content: 'хочу такой дизайн', media: 'image' })
+    expect(body.messages[0]).toEqual({ role: 'user', content: 'ертең кешке бола ма', media: 'audio' })
   })
 
   it('a failed message stays on screen but not in the history, so the chat keeps working', async () => {

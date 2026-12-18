@@ -227,25 +227,27 @@ export function BotSettingsPage() {
 
               <SubSection
                 title="Голосовые и фото"
-                description="Бот не слышит голосовые и не видит фото. Вместо догадок он ответит так, как вы настроите. Клиенту, который пишет по-казахски, стандартный текст уйдёт на казахском."
+                description="Бот расшифровывает голосовые (казахский, русский и смесь) и смотрит фото, а потом отвечает как на обычное сообщение. Это тратит коины. Голосовое длиннее 3 минут, видео и то, что не удалось прочитать, получат ответ из полей ниже; клиенту, который пишет по-казахски, стандартный текст уйдёт на казахском."
               >
                 <div className="grid gap-4 md:grid-cols-2">
                   <Field label="Голосовое без текста">
                     <Select value={form.voice_mode} onChange={(e) => set('voice_mode', e.target.value as BotSettings['voice_mode'])}>
+                      <option value="transcribe">Расшифровать и ответить</option>
                       <option value="ask_text">Попросить написать текстом</option>
                       <option value="handover">Передать администратору</option>
                     </Select>
                   </Field>
-                  <Field label="Ответ на голосовое" hint={form.voice_mode === 'handover' ? 'Пусто или стандартный текст — «Передам ваше голосовое администратору».' : undefined}>
+                  <Field label="Ответ на голосовое" hint={form.voice_mode === 'handover' ? 'Пусто или стандартный текст — «Передам ваше голосовое администратору».' : form.voice_mode === 'transcribe' ? 'Если расшифровать не получилось.' : undefined}>
                     <Textarea rows={2} maxLength={500} value={form.voice_message} onChange={(e) => set('voice_message', e.target.value)} />
                   </Field>
                   <Field label="Фото или видео">
                     <Select value={form.photo_mode} onChange={(e) => set('photo_mode', e.target.value as BotSettings['photo_mode'])}>
+                      <option value="read">Посмотреть и ответить</option>
                       <option value="handover">Ответить и передать администратору</option>
                       <option value="reply">Только ответить</option>
                     </Select>
                   </Field>
-                  <Field label="Ответ на фото">
+                  <Field label="Ответ на фото" hint={form.photo_mode === 'read' ? 'На видео и фото, которое не удалось открыть; диалог уйдёт администратору.' : undefined}>
                     <Textarea rows={2} maxLength={500} value={form.photo_message} onChange={(e) => set('photo_message', e.target.value)} />
                   </Field>
                 </div>

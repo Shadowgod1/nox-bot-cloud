@@ -1,5 +1,6 @@
 """OpenAI Chat Completions provider with native function calling."""
 
+import base64
 import json
 import re
 import time
@@ -49,6 +50,12 @@ def to_openai_messages(messages: list[ChatMessage]) -> list[dict]:
                     for tc in m.tool_calls
                 ],
             })
+        elif m.role == "user" and m.images:
+            parts: list[dict] = [{"type": "text", "text": m.content or "(фото)"}]
+            parts += [{"type": "image_url",
+                       "image_url": {"url": f"data:{img.mime};base64,{base64.b64encode(img.data).decode()}"}}
+                      for img in m.images]
+            out.append({"role": "user", "content": parts})
         else:
             out.append({"role": m.role, "content": m.content})
     return out

@@ -192,12 +192,12 @@ async def list_messages(
             conversation_id, cursor, limit + 1,
         )
     page = rows[:limit]
-    if unread:
-        from iler.engine import store  # lazy: engine is optional at import time
+    from iler.engine import store  # lazy: engine is optional at import time
 
+    if unread:
         await store.mark_read(conversation_id)  # publishes conversation.updated
     return {
-        "items": [dict(r) for r in page],
+        "items": [{**dict(r), "media": store.public_media(r["media"])} for r in page],
         "next_cursor": str(page[-1]["id"]) if len(rows) > limit else None,
     }
 

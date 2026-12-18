@@ -122,9 +122,9 @@ const s: State = {
     no_coins_message: 'Спасибо за сообщение! Сейчас подключится менеджер и ответит вам.',
     services: [],
     staff: [],
-    voice_mode: 'ask_text',
+    voice_mode: 'transcribe',
     voice_message: VOICE_DEFAULT,
-    photo_mode: 'handover',
+    photo_mode: 'read',
     photo_message: PHOTO_DEFAULT,
     // reply rules
     new_contacts_only: false,
@@ -594,10 +594,13 @@ const usage = (coins: number) => {
 on('POST', '/api/test-chat', async (_m, b) => {
   await sleep(700)
   if (!s.bot.prompt.trim()) return fail(409, 'bot_not_configured', 'Промпт бота пуст: настройте бота по шаблону')
-  const msgs = (b.messages as { role: string; content: string; media?: string }[]) ?? []
+  const msgs = (b.messages as { role: string; content: string; media?: string; image?: string }[]) ?? []
   const lastMsg = msgs[msgs.length - 1]
+  if (lastMsg?.media === 'image' && lastMsg.image && s.bot.photo_mode === 'read') {
+    return json({ reply: 'Вижу фото, спасибо! Похоже на трещину на экране — замена стоит от 15 000 ₸, точнее скажет мастер после осмотра.', tool_calls: [], usage: usage(0.9) })
+  }
   if (lastMsg?.media === 'image') {
-    return json({ reply: s.bot.photo_message || PHOTO_DEFAULT, tool_calls: [], handed_over: s.bot.photo_mode === 'handover', usage: null })
+    return json({ reply: s.bot.photo_message || PHOTO_DEFAULT, tool_calls: [], handed_over: s.bot.photo_mode !== 'reply', usage: null })
   }
   if (lastMsg?.media === 'audio' && !lastMsg.content.trim()) {
     const handover = s.bot.voice_mode === 'handover'

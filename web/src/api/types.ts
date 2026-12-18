@@ -240,11 +240,11 @@ export interface BotSettings {
   services: ServiceItem[]
   /** Masters / doctors with their working days. */
   staff: StaffMember[]
-  /** Voice message without text: ask to write in text, or hand over to the operator. */
-  voice_mode: 'ask_text' | 'handover'
+  /** Voice message without text: transcribe and answer (default), ask to write in text, or hand over. */
+  voice_mode: 'transcribe' | 'ask_text' | 'handover'
   voice_message: string
-  /** Photo / video: thank and hand over (default), or only reply. */
-  photo_mode: 'handover' | 'reply'
+  /** Photo: the bot looks at it and answers (default), thank and hand over, or only thank. Video is never read. */
+  photo_mode: 'read' | 'handover' | 'reply'
   photo_message: string
 
   // reply rules
@@ -456,6 +456,8 @@ export interface ChatTurn {
   content: string
   /** Simulated attachment of a client message (test chat). */
   media?: TestMedia
+  /** Test chat: the photo itself (data URL); the bot sees it when photo_mode is 'read'. */
+  image?: string
   /** Tool calls an earlier bot reply made (test chat): core builds the client card of the test from them. */
   tool_calls?: { name: string; args: Record<string, unknown>; error: string | null }[]
 }
