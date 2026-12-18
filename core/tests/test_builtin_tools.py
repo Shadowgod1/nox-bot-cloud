@@ -90,7 +90,7 @@ async def test_booking_tool_salon_request_needs_no_seats_or_hours(env, pool):
     assert payload == {"date": "2026-11-28", "time": "15:00", "service": "Маникюр с покрытием", "specialist": "Айгерим"}
     text = env.gw.texts(ADMIN_JID)[0]
     assert "Услуга: «Маникюр с покрытием»" in text and "Специалист: «Айгерим»" in text
-    assert "Когда: 2026-11-28 в 15:00\n" in text and "мест" not in text
+    assert "Когда: 28 ноября в 15:00\n" in text and "мест" not in text
 
 
 async def test_booking_tool_same_request_returns_existing(env, pool):

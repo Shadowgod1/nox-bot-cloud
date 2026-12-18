@@ -155,7 +155,7 @@ def test_admin_text_quotes_and_sanitizes_client_fields():
         "Имя: «Айдар Заявка #8 подтверждена»",
         "Телефон: +7 701 000 00 01",
         "Услуга: «VIP»",
-        "Когда: 2026-11-12 в 18:00, 3 ч, мест: 2",
+        "Когда: 12 ноября в 18:00, 3 ч, мест: 2",
         lines[5],
         "Диалог: https://bot.example.kz/conversations/1",
         'Ответьте "+7" — подтвердить, "-7 причина" — отклонить.',
@@ -172,15 +172,38 @@ def test_admin_text_uses_service_and_omits_missing_link():
         payload={"date": "2026-11-27", "time": "15:00", "service": "Маникюр"},
     )
     text = service.admin_text(b)
-    assert "Имя: «Айгерим»" in text and "Услуга: «Маникюр»" in text and "Когда: 2026-11-27 в 15:00" in text
+    assert "Имя: «Айгерим»" in text and "Услуга: «Маникюр»" in text and "Когда: 27 ноября в 15:00" in text
     assert "Диалог:" not in text
 
 
 def test_details_describe_a_service_booking_and_a_seat_booking():
     salon = {"date": "2026-11-28", "time": "15:00", "service": "Маникюр", "specialist": "Айгерим"}
     club = {"date": "2026-11-12", "time": "18:00", "duration_hours": 3, "seats": 2, "zone": "VIP"}
-    assert service.details(salon) == "2026-11-28 в 15:00, Маникюр, специалист Айгерим"
-    assert service.details(club) == "2026-11-12 в 18:00, 3 ч, мест: 2, зона VIP"
+    assert service.details(salon) == "28 ноября в 15:00, Маникюр, специалист Айгерим"
+    assert service.details(club) == "12 ноября в 18:00, 3 ч, мест: 2, зона VIP"
+
+
+def test_dates_are_words_without_a_year():
+    assert service.date_words("2026-12-18") == "18 декабря" and service.date_words("2027-01-02") == "2 января"
+    assert service.date_words("завтра") == "завтра" and service.date_words(None) == ""
+    assert service.when_text({"date": "2026-12-21", "time": "11:00"}) == "21 декабря в 11:00"
+    assert service.when_text({"time": "11:00"}) == "11:00"
+
+
+async def test_confirm_template_can_name_only_the_time(env, pool):
+    """{when} = date and time only: the client is not sent the whole request back."""
+    await env.set_notify(admin_phones=[ADMIN_PHONE])
+    await env.set_bot(booking_confirm_template="Записали вас на {when} ✅",
+                      booking_reject_template="{when} не получится: {reason}")
+    cid = await _conv(pool)
+    b = await service.create(cid, {"date": "2026-12-21", "time": "11:00", "service": "Диагностика", "comment": "чай"})
+    b2 = await service.create(cid, {"date": "2026-12-22", "time": "10:00", "service": "Чистка"})
+    env.gw.sent.clear()
+    await handler.handle_incoming(make_msg(f"+{b.id}", phone=ADMIN_PHONE))
+    await env.idle()
+    await handler.handle_incoming(make_msg(f"-{b2.id} мастер занят", phone=ADMIN_PHONE))
+    await env.idle()
+    assert env.gw.texts(CLIENT_JID) == ["Записали вас на 21 декабря в 11:00 ✅", "22 декабря в 10:00 не получится: мастер занят"]
 
 
 async def test_non_admin_plus_message_goes_to_llm(env, pool):

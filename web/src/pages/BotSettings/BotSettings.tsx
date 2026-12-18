@@ -271,7 +271,7 @@ export function BotSettingsPage() {
                   maxLength={1000}
                   value={form.booking_confirm_template}
                   onChange={(v) => set('booking_confirm_template', v)}
-                  variables={[{ token: '{details}', title: 'Детали заявки и комментарий администратора' }]}
+                  variables={[{ token: '{when}', title: 'Дата и время: «21 декабря в 11:00»' }, { token: '{details}', title: 'Вся заявка: дата, услуга, имя, комментарий' }]}
                 />
                 <PromptEditor
                   label="Заявка отклонена"
@@ -279,7 +279,7 @@ export function BotSettingsPage() {
                   maxLength={1000}
                   value={form.booking_reject_template}
                   onChange={(v) => set('booking_reject_template', v)}
-                  variables={[{ token: '{reason}', title: 'Причина, указанная администратором' }]}
+                  variables={[{ token: '{reason}', title: 'Причина, указанная администратором' }, { token: '{when}', title: 'Дата и время: «21 декабря в 11:00»' }]}
                 />
                 <div className="grid gap-4 md:grid-cols-[200px_minmax(0,1fr)]">
                   <Field label="Ждать ответа админа, мин" hint="Потом клиенту уйдёт сообщение справа.">

@@ -2,7 +2,7 @@
 panel), followed up by the timeout worker. Shared by the API and the WhatsApp admin reply."""
 
 import logging
-from datetime import datetime, timedelta
+from datetime import date as date_cls, datetime, timedelta
 from typing import Any, Literal
 
 from pydantic import BaseModel
@@ -60,12 +60,31 @@ class BookingConflict(Exception):
         self.booking = booking
 
 
+_MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября",
+           "ноября", "декабря")
+
+
+def date_words(value: Any) -> str:
+    """'2026-12-18' -> '18 декабря' (no year: requests are for the coming days); anything else as is."""
+    text = str(value or "").strip()
+    try:
+        d = date_cls.fromisoformat(text)
+    except ValueError:
+        return text
+    return f"{d.day} {_MONTHS[d.month - 1]}"
+
+
+def when_text(payload: dict) -> str:
+    """Date and time of a request for people: '18 декабря в 15:00'."""
+    return " в ".join(x for x in (date_words(payload.get("date")), str(payload.get("time") or "").strip()) if x)
+
+
 def details(payload: dict) -> str:
-    """Human summary: '2026-11-12 в 18:00, маникюр, специалист Айгерим' or '2026-11-12 в 18:00, 3 ч, мест: 2, зона VIP'."""
+    """Human summary: '12 ноября в 18:00, маникюр, специалист Айгерим' or '12 ноября в 18:00, 3 ч, мест: 2, зона VIP'."""
     parts = []
-    date, time_ = payload.get("date"), payload.get("time")
-    if date or time_:
-        parts.append(" в ".join(str(x) for x in (date, time_) if x))
+    when = when_text(payload)
+    if when:
+        parts.append(when)
     if payload.get("service"):
         parts.append(str(payload["service"]))
     if payload.get("specialist"):
@@ -140,10 +159,9 @@ def admin_text(b: BookingRequest, link: str = "") -> str:
     if zone and p.get("service"):  # without a service the zone was already shown as «Услуга»
         lines.append(f"Зона: «{zone}»")
     when = []
-    date = one_line(p.get("date"), 20)
-    time_ = one_line(p.get("time"), 10)
-    if date or time_:
-        when.append(" в ".join(x for x in (date, time_) if x))
+    slot = when_text({"date": one_line(p.get("date"), 20), "time": one_line(p.get("time"), 10)})
+    if slot:
+        when.append(slot)
     if p.get("duration_hours") not in (None, ""):
         when.append(f"{one_line(p['duration_hours'], 10)} ч")
     if p.get("seats") not in (None, ""):
@@ -271,12 +289,14 @@ async def decide(booking_id: int, status: Literal["confirmed", "rejected"], note
 
     bot = await settings_store.get("bot", BotSettings)
     if status == "confirmed":
-        text = render(bot.booking_confirm_template, details=details(b.payload), note=note or "")
+        text = render(bot.booking_confirm_template, details=details(b.payload), when=when_text(b.payload),
+                      service=str(b.payload.get("service") or ""), note=note or "")
         if note and "{note}" not in bot.booking_confirm_template:
             text = f"{text}\n{note}"
     else:
         text = render(bot.booking_reject_template, reason=note or "администратор отклонил заявку",
-                      details=details(b.payload))
+                      details=details(b.payload), when=when_text(b.payload),
+                      service=str(b.payload.get("service") or ""))
     try:
         await sender.send_to_conversation(b.conversation_id, text, f"booking:{b.id}:{status}")
     except Exception:  # noqa: BLE001 - the decision stands; the operator sees the chat in the admin panel
