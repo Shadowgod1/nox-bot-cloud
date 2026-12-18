@@ -32,7 +32,8 @@ from iler.settings_models import NotifySettings, WebhookSettings
 
 log = logging.getLogger("iler.webhooks")
 
-TIMEOUT = httpx.Timeout(15.0, connect=5.0)
+# the receiver may answer slowly (the NOX SW CRM sends its Telegram alert before replying, up to ~40 s)
+TIMEOUT = httpx.Timeout(50.0, connect=10.0)
 # delay before attempt 2, 3, ...: 30 s, 2 min, 10 min, 30 min, 1 h, 2 h, 4 h, 8 h, 8 h (about 24 h in all)
 BACKOFF = (30, 120, 600, 1800, 3600, 7200, 14400, 28800, 28800)
 ERROR_MAX = 300
