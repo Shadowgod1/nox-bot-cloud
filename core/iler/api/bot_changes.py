@@ -92,7 +92,8 @@ async def post_bot_changes_preview(body: PreviewRequest, _: User = Depends(curre
             new_bot = bot_change.changed(now_bot, p.actions)
             if correction:
                 before = correction.reply
-                runs = [run_turn(None, dry_run=True, bot_override=new_bot, history=correction.history, at=correction.at)]
+                runs = [run_turn(None, dry_run=True, bot_override=new_bot, history=correction.history,
+                                 at=correction.at, client_name=correction.client_name, card=correction.card)]
             elif p.question:
                 asked = [ChatMessage(role="user", content=p.question)]
                 runs = [run_turn(None, dry_run=True, bot_override=b, history=asked) for b in (new_bot, now_bot)]

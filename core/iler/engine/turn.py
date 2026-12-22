@@ -141,15 +141,16 @@ async def _media_reply(conv, decision: media.MediaDecision, bot, turn_id: str) -
 
 async def run_turn(conversation_id: int | None, *, dry_run: bool = False,
                    history: list[ChatMessage] | None = None, phone: str = "",
-                   bot_override: BotSettings | None = None, at: datetime | None = None) -> TurnOutcome:
+                   bot_override: BotSettings | None = None, at: datetime | None = None,
+                   client_name: str = "", card: client_memory.ClientCard | None = None) -> TurnOutcome:
     """Run one turn.
 
     Live (`dry_run=False`): history comes from the DB, admission rules apply, the reply is sent to WhatsApp.
     Dry run (test chat): `history` is used instead of the DB, admission is skipped, nothing is sent or
     written (tools get `ToolContext(dry_run=True)`); an `LlmError` propagates to the caller. Assistant
     messages of that history may carry the tool calls they made: the client card is built from them.
-    `bot_override` (dry run only) answers as the bot would with these unsaved settings,
-    `at` (dry run only) as if it were that moment.
+    `bot_override` (dry run only) answers as the bot would with these unsaved settings. A real dialogue
+    answered again (dry run only) also has its moment `at`, the client's WhatsApp name and memory card.
     """
     all_settings = await settings_store.load_all()
     if dry_run and bot_override is not None:
@@ -159,12 +160,12 @@ async def run_turn(conversation_id: int | None, *, dry_run: bool = False,
     now = at if dry_run and at is not None else datetime.now(UTC)
     now_local = now.astimezone(tz)
     conv = None
-    client_name = ""
     turn_id = "dry"
 
     if dry_run:
         chat = list(history or [])
-        card = client_memory.card_from_history(chat)  # from the test dialogue's own tool calls
+        if card is None:
+            card = client_memory.card_from_history(chat)  # from the test dialogue's own tool calls
     else:
         if conversation_id is None:
             return TurnOutcome()

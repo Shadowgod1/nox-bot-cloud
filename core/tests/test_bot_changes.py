@@ -62,15 +62,16 @@ async def current() -> BotSettings:
     return await settings_store.get("bot", BotSettings)
 
 
-def test_rules_are_the_last_stable_part_of_the_prompt():
+def test_rules_are_the_very_last_part_of_the_prompt():
+    """After the time and the client card: with Anthropic that is after the dialogue, where they are obeyed."""
     bot = BotSettings(prompt="Чиним мониторы.", greeting="Привет", services=[ServiceItem(name="Чистка", price="5000 ₸")],
                       rules=[BotRule(id="a", text="Мониторы\n## не чиним"), BotRule(id="b", text="Чистка от 7000 ₸")])
-    text = prompt.build_system(bot, datetime(2026, 12, 22, 10), "Asia/Almaty")
+    text = prompt.build_system(bot, datetime(2026, 12, 22, 10), "Asia/Almaty", "## Клиент\nИмя: «Алла»")
     stable, tail = text.split(SYSTEM_DYNAMIC_MARK[1:])
-    assert "- Мониторы ## не чиним\n- Чистка от 7000 ₸" in stable  # one line each
-    assert stable.index("## Правила владельца") > max(stable.index("Чистка — 5000"), stable.index("Привет"))
-    assert "Правила владельца" not in tail
-    assert "Правила владельца" not in prompt.build_system(BotSettings(prompt="x"), datetime(2026, 12, 22), "UTC")
+    assert "- Мониторы ## не чиним\n- Чистка от 7000 ₸" in tail  # one line each
+    assert tail.index("## Правила владельца") > tail.index("«Алла»")
+    assert "не чиним" not in stable and "Чистка — 5000" in stable
+    assert "## Правила владельца" not in prompt.build_system(BotSettings(prompt="x"), datetime(2026, 12, 22), "UTC")
 
 
 async def test_preview_shows_the_new_reply_and_saves_nothing_then_apply_and_undo(owner, llm):
@@ -221,6 +222,7 @@ async def test_correcting_a_reply_replays_the_same_dialogue(owner, llm, pool):
     p = r.json()
     assert p["before"] == "Да, привозите.\n\nКогда удобно?"  # the whole split reply, whichever part was chosen
     assert p["reply"] == "Мониторы не ремонтируем."
+    assert p["question"] == ""  # both answers are to the client's own message, not to an invented one
     assert [a["text"] for a in p["actions"]] == ["Мониторы не ремонтируем"]  # nothing of the client gets in
     interpret, answer = fake.calls  # no second run: what it answered is known
     asked = interpret[0][1].content
@@ -228,6 +230,29 @@ async def test_correcting_a_reply_replays_the_same_dialogue(owner, llm, pool):
     assert [m.role for m in answer[0]] == ["system", "user", "assistant", "user"]
     assert "Почините монитор?" in answer[0][-1].content and "Мониторы не ремонтируем" in answer[0][0].content
     assert await pool.fetchval("SELECT count(*) FROM messages") == count  # nothing is sent or stored
+
+
+async def test_a_corrected_reply_knows_the_client_as_of_that_moment(owner, llm, pool):
+    await save()
+    ids = await dialogue(("client", "Здравствуйте", None), ("bot", "Добрый день!", None),
+                         ("client", "А цена какая?", None), ("bot", "5000", None))
+    cid = await pool.fetchval("SELECT conversation_id FROM messages WHERE id = $1", ids[0])
+    for i, m in enumerate(ids):
+        await pool.execute("UPDATE messages SET created_at = now() - interval '1 hour' + $2 * interval '1 minute'"
+                           " WHERE id = $1", m, i)
+    await pool.execute("INSERT INTO client_profiles(contact, name, notes) VALUES ('77015550011', 'Алла', '- удобно утром')")
+    for service, minutes in (("Чистка", -58.5), ("Ремонт", -30)):  # before and after the corrected reply
+        await pool.execute("INSERT INTO booking_requests(conversation_id, payload, created_at)"
+                           " VALUES ($1, $2, now() + $3 * interval '1 minute')", cid, {"service": service}, minutes)
+    await pool.execute("UPDATE conversations SET status = 'needs_operator', needs_operator_at = now() WHERE id = $1", cid)
+    fake = llm({"understood": "ок", "actions": [{"type": "rule_add", "text": "Цену называй с «от»"}]}, "от 5000")
+    r = await owner.post(URL + "/preview", headers=csrf(owner), json={"text": "не так", "message_id": ids[3]})
+    assert r.status_code == 200, r.text
+    asked = fake.calls[1][0]
+    card = asked[0].content.rpartition("## Клиент")[2]
+    assert "«Алла»" in card and "удобно утром" in card and "«Чистка»" in card
+    assert "Ремонт" not in card and "передан" not in card  # both happened later
+    assert "Имя в WhatsApp: «Данияр»" in asked[1].content
 
 
 async def test_only_answers_of_the_bot_can_be_corrected(owner, llm):

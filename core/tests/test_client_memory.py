@@ -243,6 +243,16 @@ async def test_card_survives_a_short_memory_window(env, pool):
     assert "оформлена в этом разговоре" in _system(call).rpartition(SYSTEM_DYNAMIC_MARK)[2]
 
 
+async def test_a_booking_stamped_ahead_of_our_clock_stays_in_a_live_card(env, pool):
+    cid = await _conv(pool)
+    await pool.execute("INSERT INTO booking_requests(conversation_id, payload, created_at)"
+                       " VALUES ($1, $2, now() + interval '1 minute')", cid, BOOKING)
+    conv = await pool.fetchrow("SELECT * FROM conversations WHERE id = $1", cid)
+    now = datetime.now(UTC)
+    assert len((await cm.load_card(conv, window_start=None, now=now, tz=ALMATY)).bookings) == 1
+    assert (await cm.load_card(conv, window_start=None, now=now, tz=ALMATY, past=True)).bookings == []
+
+
 async def test_card_is_pii_masked(env, pool):
     cid = await _conv(pool)
     await pool.execute("INSERT INTO booking_requests(conversation_id, payload) VALUES ($1, $2)", cid,

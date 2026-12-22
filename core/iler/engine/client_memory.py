@@ -255,24 +255,30 @@ def booking_lines(rows, dialog_start: datetime | None, tz=None) -> list[BookingL
 
 # --- the card ---------------------------------------------------------------------------------------
 
-async def load_card(conv, *, window_start: datetime | None, now: datetime, tz) -> ClientCard:
-    """The card of a live conversation. `window_start`: the oldest message the model sees."""
+async def load_card(conv, *, window_start: datetime | None, now: datetime, tz, past: bool = False) -> ClientCard:
+    """The card of a live conversation. `window_start`: the oldest message the model sees.
+
+    `past`: `now` is the time of an old message (DB clock) whose reply is made again (engine.bot_change), so what
+    happened later is left out. Never for a live turn: its `now` is our clock, and with the DB clock a moment
+    ahead a booking made just now would drop out of the card and be filed twice."""
     dialog_start = now - SESSION
     if window_start is not None and window_start < dialog_start:
         dialog_start = window_start
     profile = await get_profile(contact_for(conv["phone"], conv["chat_jid"]))
     rows = await recent_bookings(conv["id"], conv["phone"])
+    if past:
+        rows = [r for r in rows if r["created_at"] <= now]
     card = ClientCard(
         name=clean_name(profile["name"]) if profile else "",
         phone_known=bool(conv["phone"]),
         bookings=booking_lines(rows, dialog_start, tz),
         notes=parse_notes(profile["notes"]) if profile else [],
     )
-    if conv["status"] == "needs_operator":
+    if conv["status"] == "needs_operator" and not past:
         card.handover = "now"
     else:
         handed = await get_pool().fetchval("SELECT needs_operator_at FROM conversations WHERE id = $1", conv["id"])
-        if handed is not None and handed >= dialog_start:
+        if handed is not None and handed >= dialog_start and not (past and handed > now):
             card.handover = handed.astimezone(tz).strftime("%H:%M")
     return card
 

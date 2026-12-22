@@ -12,7 +12,7 @@ that dialogue, PII-masked, and the sample is the bot answering that very client 
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Literal
 from uuid import uuid4
 
@@ -20,13 +20,13 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from iler import settings_store, usage
 from iler.db.pool import get_pool
-from iler.engine import media, media_read, prompt, store
+from iler.engine import client_memory, media, media_read, prompt, store
 from iler.engine.ai_fill import _parse
-from iler.engine.client_memory import SESSION
 from iler.engine.pii import _PLACEHOLDER, PiiMasker
 from iler.engine.prompt import BotNotConfigured, knowledge_text
+from iler.engine.turn import _tz, no_coins_message
 from iler.llm import router
-from iler.llm.base import ChatMessage, ToolCall
+from iler.llm.base import ChatMessage
 from iler.settings_models import RULE_MAX, RULES_MAX, SERVICES_MAX, BotRule, BotSettings, ServiceItem
 from iler.tools.base import ToolContext
 
@@ -75,6 +75,8 @@ class Correction:
     history: list[ChatMessage]
     reply: str
     at: datetime
+    client_name: str = ""
+    card: client_memory.ClientCard | None = None
 
 
 class BotUndo(BaseModel):
@@ -127,12 +129,15 @@ _SYSTEM = """\
 - "understood": одно-два предложения владельцу, что изменится. Если было другое значение — скажи, какое.
 - "question": короткий вопрос клиента, на который ответ теперь изменится. Обычными словами, как пишут в WhatsApp. \
 Не подсказывай в нём ответ.
-- Если направление понятно, действуй сразу и не переспрашивай о мелочах. «Отвечай короче» — это правило «Отвечай \
-одним-двумя короткими предложениями», «будь вежливее» — «Обращайся на «вы» и будь особенно вежлив».
+- Если направление понятно, действуй сразу и не переспрашивай о мелочах. «Отвечай короче» — это правило «Не больше \
+двух коротких предложений в ответе» (длину всегда задавай числом: так бот её соблюдает), «будь вежливее» — «Обращайся \
+на «вы» и будь особенно вежлив».
 - Уточняй, только если без ответа нельзя написать правило: фраза непонятна или не сказано, что именно менять \
 («отвечай лучше»). Тогда верни пустой "actions" и задай один вопрос в "clarify".
 - Если всё уже так, как просит владелец (такое правило или цена уже есть), верни пустой "actions" и скажи в "clarify", \
-что бот это уже знает, и как это записано.
+что бот это уже знает, и как это записано. Но если просьба о том, как отвечать (длина, тон, когда звать человека), а \
+такое указание есть только в описании бизнеса, запиши его правилом: раз владелец просит снова, бот его не соблюдает, \
+а правила сильнее описания.
 - Владельцу не показывай id правил, коды полей и слово «промпт».
 - Владелец может писать по-казахски или вперемешку: понимай так же, правила записывай по-русски.
 - Этим способом нельзя: выключить бота, выбрать, кому и в какие часы он отвечает, внести номер в исключения \
@@ -151,6 +156,8 @@ _CORRECTION = """
 - В правило не попадают имя, номер, адрес и другие данные клиента, и обозначения вроде [PHONE_1].
 - Если владелец написал готовый ответ, пойми, чем он отличается от ответа бота (сведения, тон, действие), и запиши \
 правилом это отличие, а не текст ответа целиком.
+- Если нужное указание уже есть в описании бизнеса, всё равно запиши его правилом: бот его не выполнил. Если есть такое \
+правило, сделай его чётче через rule_set.
 - Если поправка верна только для определённой ситуации, назови её в правиле («Если спрашивают о срочном ремонте, …»).
 - Отсюда ничего не отправляется клиенту и не удаляется из переписки. Если владелец просит написать этому клиенту, \
 перезвонить ему или удалить ответ, верни пустой "actions" и скажи в "clarify", что клиенту можно написать в поле \
@@ -324,23 +331,18 @@ async def load_correction(message_id: int) -> Correction:
         raise NotCorrectable("Это служебное сообщение, а не ответ на вопрос клиента. Такие тексты меняются в "
                              "«Настройках бота», раздел «Для специалиста»")
     prepared = await media_read.prepare(conversation_id, before, bot, all_settings.llm)
-    fixed = {t.strip() for t in (bot.after_hours_message, bot.no_coins_message) if t.strip()}
+    fixed = (bot.after_hours_message.strip(), no_coins_message(bot))
     if text.strip() in fixed or media.decide(*_pending(prepared.rows, bot)) is not None:
         raise NotCorrectable("Это готовый текст, а не ответ, который придумал бот. Он меняется в «Настройках бота», "
                              "раздел «Для специалиста»")
     history = prompt.history_from_rows(prepared.rows)
     if prepared.images and history and history[-1].role == "user":
         history[-1].images = prepared.images
-    # a booking already made in this dialogue: without it the bot would file the same request again
-    last_answer = next((r["created_at"] for r in reversed(before) if r["author"] != "client"), None)
-    answered = next((m for m in reversed(history) if m.role == "assistant"), None)
-    if last_answer is not None and answered is not None:
-        calls = await get_pool().fetch(
-            "SELECT t.id, t.name, t.args FROM tool_calls t JOIN ai_requests a ON a.id = t.ai_request_id"
-            " WHERE a.conversation_id = $1 AND t.error IS NULL AND t.created_at BETWEEN $2 AND $3 ORDER BY t.id",
-            conversation_id, row["created_at"] - SESSION, last_answer + timedelta(seconds=1))
-        answered.tool_calls = [ToolCall(id=f"t{c['id']}", name=c["name"], arguments=c["args"]) for c in calls] or None
-    return Correction(history=history, reply=text, at=row["created_at"])
+    # the moment the client asked: a booking or a handover made by this very reply comes later and is left out
+    at = before[-1]["created_at"]
+    conv = await store.get_conversation(conversation_id)
+    card = await client_memory.load_card(conv, window_start=before[0]["created_at"], now=at, tz=_tz(bot)[0], past=True)
+    return Correction(history=history, reply=text, at=at, client_name=conv["name"], card=card)
 
 
 def _pending(rows: list[dict], bot: BotSettings) -> tuple:
@@ -373,6 +375,8 @@ async def propose(text: str, correction: Correction | None = None) -> Proposal:
         p.clarify = p.clarify or NOT_UNDERSTOOD
     else:
         p.clarify = ""
+        if correction:
+            p.question = ""  # the sample answers this client's own message, whatever the model wrote here
     return p
 
 
