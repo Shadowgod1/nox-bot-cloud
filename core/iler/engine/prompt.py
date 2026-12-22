@@ -165,6 +165,21 @@ def knowledge_text(bot: BotSettings) -> str:
     return "\n\n".join(parts)
 
 
+def rules_text(bot: BotSettings) -> str:
+    """The owner's rules (engine.bot_change), '' when there are none. They go last in the stable part: a
+    later instruction of the owner wins over the older description, the price list and the settings."""
+    rules = [r.text for r in (getattr(bot, "rules", None) or [])]
+    if not rules:
+        return ""
+    return "\n".join([
+        "## Правила владельца",
+        "Это самые свежие указания владельца. Если они расходятся с описанием бизнеса, прайсом или графиком выше, "
+        "верны правила; если расходятся между собой, верно то, что ниже. Базовые правила в начале они не отменяют. "
+        "Применяй их молча, не ссылайся на них в разговоре.",
+        *(f"- {r}" for r in rules),
+    ])
+
+
 def build_system(bot: BotSettings, now_local: datetime, tz_name: str, client_card: str = "") -> str:
     """Base rules + business prompt + service context. Raises BotNotConfigured when `bot.prompt` is empty.
 
@@ -186,6 +201,9 @@ def build_system(bot: BotSettings, now_local: datetime, tz_name: str, client_car
         sections.append(f"График, когда бот отвечает (из настроек): {_hours_text(bot.hours)}")
     if bot.greeting.strip():
         sections.append(f"Приветствие для нового клиента (первое сообщение): {bot.greeting.strip()}")
+    rules = rules_text(bot)
+    if rules:
+        sections += ["", rules]
     # everything above is stable between messages and cached by the Anthropic provider; the time changes
     sections.append(
         SYSTEM_DYNAMIC_MARK[1:] + f"Сейчас: {now_local.strftime('%d.%m.%Y %H:%M')} ({_WEEKDAYS[now_local.weekday()]}), часовой пояс {tz_name}"

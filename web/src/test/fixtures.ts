@@ -7,6 +7,7 @@ export const BOT: BotSettings = {
   template_values: {},
   prompt: '',
   prompt_edited: false,
+  rules: [],
   hours: {
     always_open: true,
     mon: { open: '00:00', close: '24:00', closed: false },

@@ -10,6 +10,7 @@ import { ReplyRulesFields, useKnownCount } from '../../components/ReplyRules'
 import { Badge, Button, ErrorState, Field, Input, PageHeader, Panel, Select, Spinner, Textarea, cx } from '../../components/ui'
 import { toast } from '../../components/toast'
 import { ru } from '../../i18n/ru'
+import { BotChange } from './BotChange'
 
 
 export function BotSettingsPage() {
@@ -24,7 +25,8 @@ export function BotSettingsPage() {
   const promptRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    if (data) setForm(structuredClone(data))
+    // only the first load: later `data` changes come with their own update of the form
+    if (data) setForm((f) => f ?? structuredClone(data))
   }, [data])
 
   // Picker follows the stored template; falls back to the first one when none was used yet.
@@ -88,7 +90,9 @@ export function BotSettingsPage() {
         /* keep the loaded value */
       }
       const saved = await api.put<BotSettings>('/api/settings/bot', { ...form, enabled })
-      setData(saved && typeof saved === 'object' ? saved : form)
+      const next = saved && typeof saved === 'object' ? saved : form
+      setData(next)
+      setForm(structuredClone(next))
       toast.success(ru.common.saved)
     } catch {
       /* toast */
@@ -98,13 +102,27 @@ export function BotSettingsPage() {
   }
 
   const promptEmpty = !form.prompt.trim()
+  const configured = !!data?.prompt.trim()
+
+  /** A phrase was applied on the server: take over what it changes, keep the unsaved edits of this page. */
+  function onChanged(bot: BotSettings) {
+    const patch = { rules: bot.rules, services: bot.services }
+    setData((d) => (d ? { ...d, ...patch } : d))
+    setForm((f) => (f ? { ...f, ...patch } : f))
+  }
 
   return (
     <PageBody>
       <PageHeader
         title="Настройки бота"
-        description="Промпт — главное: из него бот знает всё о вашем бизнесе. Изменения применяются к новым сообщениям сразу после сохранения."
+        description="Скажите боту, что поменять, обычными словами. Он применит это к новым сообщениям сразу."
       />
+
+      {configured && (
+        <div className="mb-5 flex min-w-0 max-w-[68rem] flex-col gap-5">
+          <BotChange bot={form} onBot={onChanged} />
+        </div>
+      )}
 
       <form
         className="flex min-w-0 flex-col gap-5 pb-24"
@@ -123,6 +141,16 @@ export function BotSettingsPage() {
           </div>
         )}
 
+        <Panel
+          id="reply-rules"
+          title="Кому и когда отвечает бот"
+          description="Бот сам никому не пишет первым — только отвечает тем, кто написал. Выключить его целиком можно кнопкой «Бот на паузе» вверху страницы."
+          className="min-w-0 max-w-[68rem] scroll-mt-6"
+        >
+          <ReplyRulesFields value={form} onChange={setForm} knownCount={knownCount} />
+        </Panel>
+
+        <Advanced key={configured ? 'configured' : 'new'} defaultOpen={!configured}>
         {/* 2xl+: the prompt sits in its own column (kept to a readable line length) and stays in view
             while the template, reply rules and behaviour scroll on the left */}
         <div className="grid items-start gap-5 2xl:grid-cols-[minmax(0,1fr)_minmax(0,44rem)]">
@@ -168,7 +196,7 @@ export function BotSettingsPage() {
             )}
           </Panel>
 
-          <div ref={promptRef} className="min-w-0 scroll-mt-6 2xl:sticky 2xl:top-6 2xl:col-start-2 2xl:row-span-3 2xl:row-start-1">
+          <div ref={promptRef} className="min-w-0 scroll-mt-6 2xl:sticky 2xl:top-6 2xl:col-start-2 2xl:row-span-2 2xl:row-start-1">
             <Panel
               id="prompt"
               title="Промпт бота"
@@ -198,18 +226,9 @@ export function BotSettingsPage() {
             </Panel>
           </div>
 
-          <Panel
-            id="reply-rules"
-            title="Кому и когда отвечает бот"
-            description="Бот сам никому не пишет первым — только отвечает тем, кто написал. Выключить его целиком можно кнопкой «Бот на паузе» вверху страницы."
-            className="min-w-0 scroll-mt-6 2xl:col-start-1 2xl:row-start-2"
-          >
-            <ReplyRulesFields value={form} onChange={setForm} knownCount={knownCount} />
-          </Panel>
-
           <Collapsible
             id="behavior"
-            className="min-w-0 2xl:col-start-1 2xl:row-start-3"
+            className="min-w-0 2xl:col-start-1 2xl:row-start-2"
             title="Поведение"
             description="Имя, приветствие, голосовые и фото, темп ответа и тексты по заявкам."
           >
@@ -305,6 +324,7 @@ export function BotSettingsPage() {
             </div>
           </Collapsible>
         </div>
+        </Advanced>
 
         <div
           className={cx(
@@ -337,6 +357,33 @@ function SubSection({ title, description, children }: { title: string; descripti
       </div>
       {children}
     </div>
+  )
+}
+
+/** The full text and the fine tuning: most owners never need it, so it is folded. No box of its own: panels inside. */
+function Advanced({ defaultOpen, children }: { defaultOpen: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(defaultOpen)
+  const bodyId = useId()
+  return (
+    <section id="advanced" className="scroll-mt-6">
+      <h2>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          onClick={() => setOpen((v) => !v)}
+          className="flex items-center gap-2 rounded-[7px] py-1 text-left text-sm font-medium text-ink-2 hover:text-ink"
+        >
+          <ChevronDown className={cx('size-4 shrink-0 transition-transform duration-200 ease-out', open ? '' : '-rotate-90')} aria-hidden />
+          Для специалиста: полный текст и тонкие настройки
+        </button>
+      </h2>
+      {open && (
+        <div id={bodyId} className="mt-4">
+          {children}
+        </div>
+      )}
+    </section>
   )
 }
 

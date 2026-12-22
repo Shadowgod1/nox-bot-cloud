@@ -7,6 +7,7 @@ import {
   type ReactElement,
   type ReactNode,
   type SelectHTMLAttributes,
+  type Ref,
   type TextareaHTMLAttributes,
 } from 'react'
 import { AlertTriangle, Inbox, Loader2, RotateCw } from 'lucide-react'
@@ -112,7 +113,7 @@ export function Input({ className, ...rest }: InputHTMLAttributes<HTMLInputEleme
   return <input className={cx('field-control h-9', className)} {...rest} />
 }
 
-export function Textarea({ className, ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+export function Textarea({ className, ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement> & { ref?: Ref<HTMLTextAreaElement> }) {
   return <textarea className={cx('field-control min-h-20 resize-y leading-relaxed', className)} {...rest} />
 }
 

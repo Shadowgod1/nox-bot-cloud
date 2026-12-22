@@ -235,6 +235,8 @@ export interface BotSettings {
   prompt: string
   /** The prompt was edited manually since it was last generated from the template. */
   prompt_edited: boolean
+  /** Short instructions of the owner; they win over the prompt. Changed through /api/bot-changes. */
+  rules: BotRule[]
   hours: WeeklyHours
   after_hours_mode: AfterHoursMode
   after_hours_message: string
@@ -268,6 +270,43 @@ export interface BotSettings {
   work_hours_mode: WorkHoursMode
   /** IANA time zone of `hours` (default Asia/Almaty). */
   timezone: string
+}
+
+export interface BotRule {
+  id: string
+  text: string
+}
+
+/** One change proposed from the owner's phrase (core: engine/bot_change.py). */
+export interface BotChangeAction {
+  type: 'rule_add' | 'rule_set' | 'rule_remove' | 'service_set' | 'service_remove'
+  id: string
+  text: string
+  name: string
+  price: string
+  /** What it was before the change (shown only). */
+  before: string
+}
+
+export interface BotChangePreview {
+  understood: string
+  /** Empty = nothing to apply, see `clarify`. */
+  actions: BotChangeAction[]
+  question: string
+  reply: string
+  handed_over: boolean
+  clarify: string
+  coins: number
+}
+
+export interface BotUndo {
+  summary: string
+  at: string
+}
+
+export interface BotChangeResult {
+  bot: BotSettings
+  undo: BotUndo | null
 }
 
 export interface ServiceItem {

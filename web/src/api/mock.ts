@@ -108,6 +108,7 @@ const s: State = {
     },
     prompt: '',
     prompt_edited: false,
+    rules: [],
     hours: { always_open: false, mon: day, tue: day, wed: day, thu: day, fri: { ...day, close: '24:00' }, sat: { open: '00:00', close: '24:00', closed: false }, sun: { open: '00:00', close: '24:00', closed: false } },
     after_hours_mode: 'reply',
     after_hours_message: '',
@@ -269,7 +270,7 @@ on('POST', '/api/setup/owner', (_m, b, _url, init) => {
   s.user = { id: 1, email: String(b.email).trim().toLowerCase(), name: String(b.name ?? ''), role: 'owner' }
   s.users = [{ ...s.user, created_at: new Date().toISOString(), last_login_at: null }]
   s.wa = { status: 'close', phone: null, last_error: null }
-  s.bot = { ...s.bot, prompt: '', template_id: null, template_values: {}, prompt_edited: false, services: [], staff: [] }
+  s.bot = { ...s.bot, prompt: '', template_id: null, template_values: {}, prompt_edited: false, rules: [], services: [], staff: [] }
   s.fresh = true
   login() // core sets the session + CSRF cookies here
   return json(s.user)
@@ -538,6 +539,41 @@ on('GET', '/api/settings/bot', () => json(s.bot))
 on('PUT', '/api/settings/bot', (_m, b) => {
   s.bot = { ...s.bot, ...(b as Partial<BotSettings>) }
   return json(s.bot)
+})
+let botUndo: { summary: string; at: string; rules: BotSettings['rules']; services: BotSettings['services'] } | null = null
+const undoOut = () => (botUndo ? { summary: botUndo.summary, at: botUndo.at } : null)
+on('GET', '/api/bot-changes', () => json({ undo: undoOut() }))
+on('POST', '/api/bot-changes/preview', async (_m, b) => {
+  await sleep(1200)
+  const text = String(b.text ?? '').trim()
+  const blank = { id: '', text: '', name: '', price: '', before: '' }
+  if (/лучше|нормально/i.test(text)) {
+    return json({ understood: '', actions: [], question: '', reply: '', handed_over: false, clarify: 'Что именно улучшить: длину ответов, тон или сведения о компании?', coins: 0.3 })
+  }
+  if (/монитор/i.test(text)) {
+    return json({
+      understood: 'Мониторы больше не берём, только ноутбуки и компьютеры.',
+      actions: [{ ...blank, type: 'rule_add', text: 'Мониторы не ремонтируем, только ноутбуки и компьютеры' }],
+      question: 'Здравствуйте, монитор не включается, почините?',
+      reply: 'Здравствуйте! Мониторы не ремонтируем, только ноутбуки и компьютеры. Если нужна помощь с ними, напишите, что случилось.',
+      handed_over: false, clarify: '', coins: 0.8,
+    })
+  }
+  return json({ understood: `Запомню: ${text}.`, actions: [{ ...blank, type: 'rule_add', text }], question: 'Здравствуйте, подскажите, пожалуйста', reply: 'Здравствуйте! Это пример ответа с новым правилом.', handed_over: false, clarify: '', coins: 0.8 })
+})
+on('POST', '/api/bot-changes/apply', (_m, b) => {
+  botUndo = { summary: String(b.summary ?? ''), at: new Date().toISOString(), rules: s.bot.rules, services: s.bot.services }
+  for (const a of b.actions as { type: string; id?: string; text?: string }[]) {
+    if (a.type === 'rule_add') s.bot = { ...s.bot, rules: [...s.bot.rules, { id: String(++s.nextId), text: a.text ?? '' }] }
+    if (a.type === 'rule_remove') s.bot = { ...s.bot, rules: s.bot.rules.filter((r) => r.id !== a.id) }
+  }
+  return json({ bot: s.bot, undo: undoOut() })
+})
+on('POST', '/api/bot-changes/undo', () => {
+  if (!botUndo) return fail(409, 'undo_unavailable', 'Отменить уже нельзя: после этого настройки меняли')
+  s.bot = { ...s.bot, rules: botUndo.rules, services: botUndo.services }
+  botUndo = null
+  return json({ bot: s.bot, undo: null })
 })
 on('GET', '/api/settings/llm', () => json(llmOut()))
 on('GET', '/api/settings/llm/providers', () => json({ providers: s.vendorProviders }))

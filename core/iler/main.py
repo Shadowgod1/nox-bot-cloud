@@ -21,7 +21,7 @@ log = logging.getLogger("iler")
 
 API_MODULES = [
     "setup", "auth", "users", "dashboard", "whatsapp", "conversations", "client_card", "bookings",
-    "settings", "test_chat", "templates", "system", "backups", "events", "knowledge",
+    "settings", "test_chat", "templates", "system", "backups", "events", "knowledge", "bot_changes",
 ]
 EXTRA_ROUTERS = ["iler.whatsapp.webhook", "iler.backup.internal_api"]
 WORKERS = ["inbound_retry", "wa_monitor", "outbound_reconcile", "booking_timeout", "backup_scheduler", "webhook_delivery"]

@@ -60,6 +60,24 @@ VOICE_MESSAGE_DEFAULT = "Пока не могу прослушать голос�
 PHOTO_MESSAGE_DEFAULT = "Спасибо! Передам фото мастеру, он подскажет."
 
 
+# the owner's rules: one short instruction each, written by engine.bot_change from the owner's phrase
+RULES_MAX = 60
+RULE_MAX = 400
+
+
+class BotRule(BaseModel):
+    id: str = Field(min_length=1, max_length=40)
+    text: str = Field(min_length=1, max_length=RULE_MAX)
+
+    @field_validator("text")
+    @classmethod
+    def _one_line(cls, v: str) -> str:  # one line of the system message: no headings or lists of its own
+        v = " ".join(v.split())
+        if not v:
+            raise ValueError("empty rule")
+        return v
+
+
 class ServiceItem(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     # free text as the owner writes it: "5000 ₸", "от 5000 ₸", "5000–7000 ₸"; "от … ₸" or "" = not filled yet
@@ -104,6 +122,8 @@ class BotSettings(BaseModel):
     template_values: dict[str, str] = {}
     prompt: str = Field("", max_length=PROMPT_MAX)
     prompt_edited: bool = False  # edited manually since the last generation from the template
+    # short instructions added after the prompt; they win over it (engine.prompt.rules_text)
+    rules: list[BotRule] = Field(default_factory=list, max_length=RULES_MAX)
     hours: WeeklyHours = WeeklyHours()
     after_hours_mode: Literal["reply", "silent", "fixed_message"] = "reply"
     after_hours_message: str = ""
