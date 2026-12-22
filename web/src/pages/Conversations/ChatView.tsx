@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { ArrowLeft, Bot, Hand, Image as ImageIcon, Mic, Paperclip, Send, UserRound } from 'lucide-react'
+import { ArrowLeft, Bot, Hand, Image as ImageIcon, Mic, Paperclip, Send, UserRound, Video } from 'lucide-react'
 import { api } from '../../api/client'
 import type { Conversation, Message, Ok, Page } from '../../api/types'
 import { useEvent } from '../../hooks/useEvents'
@@ -8,8 +8,11 @@ import { XL_QUERY, useMediaQuery } from '../../hooks/useMediaQuery'
 import { Button, EmptyState, ErrorState, Spinner, cx } from '../../components/ui'
 import { formatDateTime, formatTime, ru } from '../../i18n/ru'
 import { ClientPanel } from './ClientPanel'
+import { EmojiPicker } from './EmojiPicker'
 import { MessageMedia, hasFile } from './MessageMedia'
 import { StatusBadge } from './StatusBadge'
+import { Ticks } from './Ticks'
+import { presenceText, usePresence } from './usePresence'
 import { conversationTitle, normalizeMessageEvent, realName } from './normalize'
 
 interface Props {
@@ -61,6 +64,9 @@ export function ChatView({ conversationId, conversation, onConversation }: Props
   useEffect(() => setShowClient(wide), [wide])
   const logRef = useRef<HTMLDivElement>(null)
   const stickToBottom = useRef(true)
+  const composer = useRef<HTMLTextAreaElement>(null)
+  const presence = usePresence(conversationId)
+  const seen = presenceText(presence)
 
   async function load() {
     setLoading(true)
@@ -105,6 +111,24 @@ export function ChatView({ conversationId, conversation, onConversation }: Props
     stickToBottom.current = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 120
     setMessages((prev) => mergeMessages(prev, [m]))
   })
+
+  useEvent('message.updated', (data) => {
+    const m = data.message
+    if (m.conversation_id !== conversationId) return
+    // Only a message already on screen: an older one has its own page.
+    setMessages((prev) => (prev.some((x) => x.id === m.id) ? mergeMessages(prev, [m]) : prev))
+  })
+
+  function insertEmoji(emoji: string) {
+    const el = composer.current
+    const from = el?.selectionStart ?? text.length
+    const to = el?.selectionEnd ?? text.length
+    setText((t) => t.slice(0, from) + emoji + t.slice(to))
+    requestAnimationFrame(() => {
+      el?.focus()
+      el?.setSelectionRange(from + emoji.length, from + emoji.length)
+    })
+  }
 
   useLayoutEffect(() => {
     const el = logRef.current
@@ -164,6 +188,11 @@ export function ChatView({ conversationId, conversation, onConversation }: Props
             </h2>
             <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[13px] text-ink-2">
               {realName(conversation?.name) && <span className="tabular max-w-full truncate">{conversation?.phone}</span>}
+              {seen && (
+                <span aria-live="polite" className={presence?.state === 'offline' ? 'text-ink-3' : 'font-medium text-ok'}>
+                  {seen}
+                </span>
+              )}
               {conversation && (
                 <span className="max-sm:hidden">
                   <StatusBadge conversation={conversation} />
@@ -241,12 +270,14 @@ export function ChatView({ conversationId, conversation, onConversation }: Props
             void send()
           }}
         >
-          <div className="mx-auto flex max-w-[920px] items-end gap-2">
+          <div className="relative mx-auto flex max-w-[920px] items-end gap-2">
+            <EmojiPicker onPick={insertEmoji} />
             <label htmlFor="composer" className="sr-only">
               Ответ клиенту
             </label>
             <textarea
               id="composer"
+              ref={composer}
               rows={2}
               value={text}
               onChange={(e) => setText(e.target.value)}
@@ -303,6 +334,7 @@ export function mediaNote(media: Message['media']): { type: string; label: strin
 function MessageBubble({ m, showAuthor }: { m: Message; showAuthor: boolean }) {
   const mine = m.direction === 'out'
   const note = mediaNote(m.media)
+  const reactions = [m.reactions?.client, m.reactions?.me].filter((r): r is string => !!r)
   if (m.author === 'system') {
     return <p className="my-1 text-center text-[12px] text-ink-3">{m.text}</p>
   }
@@ -322,7 +354,7 @@ function MessageBubble({ m, showAuthor }: { m: Message; showAuthor: boolean }) {
       >
         {note && (
           <span className="flex items-center gap-1.5 text-[12px] text-ink-3">
-            {note.type === 'audio' ? <Mic className="size-3.5" aria-hidden /> : note.type === 'image' ? <ImageIcon className="size-3.5" aria-hidden /> : <Paperclip className="size-3.5" aria-hidden />}
+            {note.type === 'audio' ? <Mic className="size-3.5" aria-hidden /> : note.type === 'image' ? <ImageIcon className="size-3.5" aria-hidden /> : note.type === 'video' ? <Video className="size-3.5" aria-hidden /> : <Paperclip className="size-3.5" aria-hidden />}
             {note.label}
             {note.note && <span>· {note.note}</span>}
           </span>
@@ -330,8 +362,17 @@ function MessageBubble({ m, showAuthor }: { m: Message; showAuthor: boolean }) {
         {note && hasFile(m) && <MessageMedia m={m} />}
         {note?.transcript && <span className="block italic">«{note.transcript}»</span>}
         {m.text || (!note && <span className="text-ink-3 italic">вложение</span>)}
-        <span className="tabular ml-2 inline-block translate-y-0.5 text-[11px] text-ink-3">{formatTime(m.created_at)}</span>
+        <span className="tabular ml-2 inline-block translate-y-0.5 text-[11px] text-ink-3">{formatTime(m.created_at)}{mine && <Ticks status={m.status} />}</span>
       </div>
+      {reactions.length > 0 && (
+        <span
+          aria-label={`Реакция: ${reactions.join(' ')}`}
+          title={[m.reactions?.client && `Клиент: ${m.reactions.client}`, m.reactions?.me && `Вы: ${m.reactions.me}`].filter(Boolean).join(', ')}
+          className="relative z-[1] -mt-1.5 rounded-full border border-line bg-surface px-1.5 text-[13px] leading-5"
+        >
+          {reactions.join(' ')}
+        </span>
+      )}
     </div>
   )
 }

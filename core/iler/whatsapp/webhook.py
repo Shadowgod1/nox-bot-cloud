@@ -4,6 +4,7 @@ Reachable only inside the docker network (nginx does not proxy /internal/), auth
 `apikey` header, never rate limited (spec 11.5). MESSAGES_UPSERT is stored in `inbound_events`
 (dedup by Evolution message id) and answered 200 right away; processing runs in the background.
 MESSAGES_SET / CHATS_SET (history sync after linking) only feed the known-contacts list.
+Reactions and MESSAGES_UPDATE go to iler.receipts, PRESENCE_UPDATE to iler.presence; nothing of them is queued.
 """
 
 import hmac
@@ -12,7 +13,7 @@ import logging
 
 from fastapi import APIRouter, Request
 
-from iler import inbound
+from iler import inbound, presence, receipts
 from iler.config import get_settings
 from iler.errors import ApiError
 from iler.whatsapp import monitor
@@ -52,13 +53,23 @@ async def evolution_webhook(request: Request):
         stored = 0
         for single in message_payloads(payload):
             evo_id = (single["data"].get("key") or {}).get("id")
-            if not evo_id:
+            if not evo_id or receipts.on_reaction(single["data"]):
                 continue
             row = await inbound.store_event(str(evo_id), single)
             if row is not None:
                 stored += 1
                 inbound.schedule(row)
         return {"ok": True, "stored": stored}
+
+    if name == "MESSAGES_UPDATE":
+        return {"ok": True, "updated": receipts.on_update(payload)}
+
+    if name == "PRESENCE_UPDATE":
+        try:
+            return {"ok": True, "known": await presence.on_update(payload)}
+        except Exception:  # noqa: BLE001 - cosmetic: never make Evolution retry it
+            log.exception("presence update was not handled")
+            return {"ok": True}
 
     if name == "CONNECTION_UPDATE":
         data = payload.get("data") or {}

@@ -11,10 +11,12 @@ import logging
 import re
 from datetime import datetime
 from typing import Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, Field, field_validator
 
+from iler import presence
 from iler.auth.deps import User, audit, csrf_protect, current_user
 from iler.db.pool import get_pool
 from iler.errors import ApiError
@@ -32,8 +34,12 @@ MEDIA_MIMES = {
     "image": {"image/jpeg", "image/png", "image/webp", "image/gif"},
     "audio": {"audio/ogg", "audio/opus", "audio/mpeg", "audio/mp4", "audio/aac", "audio/amr", "audio/wav",
               "audio/webm", "audio/x-m4a"},
+    "video": {"video/mp4", "video/3gpp", "video/quicktime", "video/webm"},
+    "sticker": {"image/webp"},
 }
+MAX_MEDIA_BYTES = 50 * 1024 * 1024  # the file passes through memory as base64
 _media_slots = asyncio.Semaphore(3)  # a chat full of photos must not flood Evolution
+_big_slot = asyncio.Semaphore(1)  # videos and documents one at a time
 
 # Sort key: last_message_at as epoch microseconds; conversations without messages sort last (0).
 _SORT_KEY = "coalesce((extract(epoch FROM c.last_message_at) * 1000000)::bigint, 0)"
@@ -71,6 +77,8 @@ class MessageOut(BaseModel):
     text: str
     media: dict | list | None
     created_at: datetime
+    status: Literal["sent", "delivered", "read", "error"] | None = None
+    reactions: dict[str, str] | None = None
 
 
 class MessagePage(BaseModel):
@@ -89,6 +97,11 @@ class SendRequest(BaseModel):
         if not v.strip():
             raise ValueError("text must not be blank")
         return v
+
+
+class PresenceOut(BaseModel):
+    state: Literal["online", "typing", "recording", "offline"] | None
+    last_seen_at: datetime | None
 
 
 class OkOut(BaseModel):
@@ -190,13 +203,13 @@ async def list_messages(
         raise ApiError(404, "not_found", "Conversation not found")
     if cursor is None:
         rows = await pool.fetch(
-            "SELECT id, conversation_id, direction, author, text, media, created_at FROM messages"
+            "SELECT id, conversation_id, direction, author, text, media, created_at, status, reactions FROM messages"
             " WHERE conversation_id = $1 ORDER BY id DESC LIMIT $2",
             conversation_id, limit + 1,
         )
     else:
         rows = await pool.fetch(
-            "SELECT id, conversation_id, direction, author, text, media, created_at FROM messages"
+            "SELECT id, conversation_id, direction, author, text, media, created_at, status, reactions FROM messages"
             " WHERE conversation_id = $1 AND id < $2 ORDER BY id DESC LIMIT $3",
             conversation_id, cursor, limit + 1,
         )
@@ -211,26 +224,49 @@ async def list_messages(
     }
 
 
+def _file_size(handle: dict) -> int:
+    """``fileLength`` of the media part: a number, a string or a protobuf Long {low, high}; 0 when unknown."""
+    for part in (handle.get("message") or {}).values():
+        size = part.get("fileLength") if isinstance(part, dict) else None
+        try:
+            if isinstance(size, dict):
+                return (int(size.get("high") or 0) << 32) + (int(size.get("low") or 0) & 0xFFFFFFFF)
+            return int(size or 0)
+        except (TypeError, ValueError):
+            return 0
+    return 0
+
+
 @router.get("/api/conversations/{conversation_id}/messages/{message_id}/media", response_class=Response)
 async def message_media(conversation_id: int, message_id: int, _user: User = Depends(current_user)):
-    """The photo or voice message itself. Files are not stored: each request downloads it from WhatsApp, which
+    """The photo, voice message, video, sticker or document itself. A document is only ever downloaded, never
+    shown. Files are not stored: each request downloads it from WhatsApp, which
     keeps media for a limited time, so an old one answers 503 media_unavailable."""
     media = await get_pool().fetchval(
         "SELECT media FROM messages WHERE id = $1 AND conversation_id = $2", message_id, conversation_id,
     )
     handle = media.get("wa") if isinstance(media, dict) else None
     allowed = MEDIA_MIMES.get(str(media.get("type"))) if isinstance(media, dict) else None
-    if not isinstance(handle, dict) or not allowed:
+    document = isinstance(media, dict) and media.get("type") == "document"
+    if not isinstance(handle, dict) or not (allowed or document):
         raise ApiError(404, "not_found", "No file for this message")
     from iler.whatsapp import get_gateway
     from iler.whatsapp.evolution import EvolutionError
 
+    if _file_size(handle) > MAX_MEDIA_BYTES:
+        raise ApiError(413, "media_too_big", "The file is too big for the panel")
     try:
-        async with _media_slots:
+        async with _big_slot if document or media.get("type") == "video" else _media_slots:
             data, mime = await get_gateway().download_media(handle)
     except EvolutionError as e:
         log.warning("message %s: media not downloaded: %s (%s)", message_id, type(e).__name__, e.status)
         raise ApiError(503, "media_unavailable", "WhatsApp did not return the file") from None
+    if document and data:
+        name = str(media.get("fileName") or "document")[:200]
+        return Response(data, media_type="application/octet-stream", headers={
+            "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}"})
+    allowed = allowed or set()
     if mime not in allowed:
         mime = str(media.get("mimetype") or "").split(";", 1)[0].strip().lower()
     if not data or mime not in allowed:
@@ -238,6 +274,17 @@ async def message_media(conversation_id: int, message_id: int, _user: User = Dep
     return Response(data, media_type=mime, headers={
         "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff",
         "Content-Disposition": "inline"})
+
+
+@router.post("/api/conversations/{conversation_id}/presence", response_model=PresenceOut)
+async def watch_presence(conversation_id: int, _user: User = Depends(current_user), _csrf=Depends(csrf_protect)):
+    """The open chat's beat (every 30 s): keeps us subscribed to the client's online / typing (iler.presence).
+    Changes come as the SSE event `presence`; the answer is what is known now."""
+    row = await get_pool().fetchrow("SELECT chat_jid, last_seen_at FROM conversations WHERE id = $1", conversation_id)
+    if row is None:
+        raise ApiError(404, "not_found", "Conversation not found")
+    presence.beat(conversation_id, row["chat_jid"])
+    return {"state": presence.state(conversation_id), "last_seen_at": row["last_seen_at"]}
 
 
 @router.post("/api/conversations/{conversation_id}/send", response_model=OkOut)

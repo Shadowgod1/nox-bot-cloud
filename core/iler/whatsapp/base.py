@@ -36,5 +36,11 @@ class WhatsAppGateway(Protocol):
 
     async def ensure_instance(self, webhook_url: str) -> None: ...
 
-    # file of an incoming voice message / photo: (bytes, mime) from the message's download handle
+    async def set_online(self, online: bool) -> None: ...  # our own presence, seen by everyone
+
+    async def subscribe_presence(self, jid: str) -> None: ...  # ask for online / typing of a chat
+
+    async def phone_jid(self, lid: str) -> str | None: ...  # ...@s.whatsapp.net of a hidden ...@lid id
+
+    # file of an incoming media message: (bytes, mime) from the message's download handle
     async def download_media(self, handle: dict) -> tuple[bytes, str]: ...

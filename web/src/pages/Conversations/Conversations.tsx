@@ -73,6 +73,7 @@ export function Conversations() {
 
   useEvent('message.new', (data) => {
     const m = normalizeMessageEvent(data)
+    if (m.direction === 'in') stopTyping(m.conversation_id)
     const known = items.some((c) => c.id === m.conversation_id)
     if (!known) {
       void list.reload()
@@ -93,6 +94,27 @@ export function Conversations() {
       updated.sort(byLastMessageDesc)
       return { ...d, items: updated }
     })
+  })
+
+  // "печатает…" in the list too: WhatsApp reports it for chats opened or answered recently.
+  const [typing, setTyping] = useState<Record<number, 'typing' | 'recording'>>({})
+  const typingTimers = useRef(new Map<number, ReturnType<typeof setTimeout>>())
+  const stopTyping = (cid: number) =>
+    setTyping((t) => {
+      if (!(cid in t)) return t
+      const { [cid]: _gone, ...rest } = t
+      return rest
+    })
+  useEffect(() => {
+    const timers = typingTimers.current
+    return () => timers.forEach((t) => clearTimeout(t))
+  }, [])
+  useEvent('presence', ({ conversation_id: cid, state }) => {
+    clearTimeout(typingTimers.current.get(cid))
+    if (state === 'typing' || state === 'recording') {
+      setTyping((t) => ({ ...t, [cid]: state }))
+      typingTimers.current.set(cid, setTimeout(() => stopTyping(cid), 25_000))
+    } else stopTyping(cid)
   })
 
   useEvent('conversation.updated', (data) => {
@@ -185,7 +207,13 @@ export function Conversations() {
                       <span className="tabular shrink-0 text-[12px] text-ink-3">{formatShort(c.last_message_at)}</span>
                     </div>
                     <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-[13px] text-ink-2">{preview(c)}</span>
+                      {typing[c.id] ? (
+                        <span className="truncate text-[13px] font-medium text-ok">
+                          {typing[c.id] === 'typing' ? 'печатает…' : 'записывает голосовое…'}
+                        </span>
+                      ) : (
+                        <span className="truncate text-[13px] text-ink-2">{preview(c)}</span>
+                      )}
                       {c.unread > 0 && (
                         <span
                           className="tabular grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-accent-solid px-1.5 text-[11px] font-semibold text-white"

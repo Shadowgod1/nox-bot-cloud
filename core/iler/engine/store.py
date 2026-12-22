@@ -6,7 +6,7 @@ from iler import events
 from iler.db.pool import get_pool
 
 CONV_COLS = "id, chat_jid, phone, name, status, paused_until, last_message_at, unread, created_at"
-MSG_COLS = "id, conversation_id, direction, author, text, media, evo_message_id, created_at"
+MSG_COLS = "id, conversation_id, direction, author, text, media, evo_message_id, created_at, status, reactions"
 
 
 def _iso(v):
@@ -31,7 +31,7 @@ def public_media(media):
 
 def msg_dict(row) -> dict:
     out = {k: _iso(row[k]) for k in ("id", "conversation_id", "direction", "author", "text", "media",
-                                     "evo_message_id", "created_at")}
+                                     "evo_message_id", "created_at", "status", "reactions")}
     out["media"] = public_media(out["media"])
     return out
 
@@ -73,9 +73,10 @@ async def insert_message(conversation_id: int, direction: str, author: str, text
                          media: dict | None = None, evo_message_id: str | None = None, publish: bool = True):
     pool = get_pool()
     row = await pool.fetchrow(
-        "INSERT INTO messages(conversation_id, direction, author, text, media, evo_message_id)"
-        f" VALUES ($1, $2, $3, $4, $5, $6) RETURNING {MSG_COLS}",
+        "INSERT INTO messages(conversation_id, direction, author, text, media, evo_message_id, status)"
+        f" VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING {MSG_COLS}",
         conversation_id, direction, author, text or "", media, evo_message_id,
+        "sent" if direction == "out" and evo_message_id else None,
     )
     if direction == "out":
         await pool.execute("UPDATE conversations SET last_message_at = now() WHERE id = $1", conversation_id)

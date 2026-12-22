@@ -29,6 +29,9 @@ class FakeGateway:
         self._n = 0
         self.media: dict[str, tuple[bytes, str]] = {}  # message id -> (bytes, mime) for download_media
         self.downloads: list[str] = []
+        self.online: list[bool] = []
+        self.subscribed: list[str] = []
+        self.lids: dict[str, str] = {}
 
     def texts(self, jid: str | None = None) -> list[str]:
         return [t for j, t in self.sent if jid is None or j == jid]
@@ -57,6 +60,15 @@ class FakeGateway:
 
     async def ensure_instance(self, webhook_url: str) -> None:
         return None
+
+    async def set_online(self, online: bool) -> None:
+        self.online.append(online)
+
+    async def subscribe_presence(self, jid: str) -> None:
+        self.subscribed.append(jid)
+
+    async def phone_jid(self, lid: str) -> str | None:
+        return self.lids.get(lid)
 
     async def download_media(self, handle: dict) -> tuple[bytes, str]:
         msg_id = str((handle.get("key") or {}).get("id"))

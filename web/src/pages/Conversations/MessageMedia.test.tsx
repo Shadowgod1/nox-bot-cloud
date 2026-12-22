@@ -13,11 +13,12 @@ const URL_7 = '/api/conversations/3/messages/7/media'
 afterEach(() => vi.restoreAllMocks())
 
 describe('MessageMedia', () => {
-  it('only photos and voice messages with a file are shown', () => {
+  it('only messages with a file are shown', () => {
     expect(hasFile(msg({ type: 'image', file: true }))).toBe(true)
     expect(hasFile(msg({ type: 'audio', file: true }))).toBe(true)
     expect(hasFile(msg({ type: 'image' }))).toBe(false)
-    expect(hasFile(msg({ type: 'document', file: true }))).toBe(false)
+    expect(hasFile(msg({ type: 'video', file: true }))).toBe(true)
+    expect(hasFile(msg({ type: 'location', file: true }))).toBe(false)
     expect(hasFile(msg(null))).toBe(false)
   })
 
@@ -40,6 +41,33 @@ describe('MessageMedia', () => {
     expect(await screen.findByLabelText('Голосовое сообщение')).toHaveAttribute('src', 'blob:voice')
     unmount()
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:voice')
+  })
+
+  it('plays a video on click and offers to download it', async () => {
+    URL.createObjectURL = vi.fn(() => 'blob:video')
+    URL.revokeObjectURL = vi.fn()
+    mockApi({ [`GET ${URL_7}`]: () => new Response('mp4', { status: 200 }) })
+    render(<MessageMedia m={msg({ type: 'video', file: true })} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Смотреть видео' }))
+    const video = await screen.findByLabelText('Видео из чата')
+    expect(video).toHaveAttribute('src', 'blob:video')
+    fireEvent.error(video)
+    expect(screen.getByText(/Браузер не умеет/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Скачать' })).toHaveAttribute('href', 'blob:video')
+  })
+
+  it('says when the file is too big', async () => {
+    mockApi({ [`GET ${URL_7}`]: () => new Response('{}', { status: 413 }) })
+    render(<MessageMedia m={msg({ type: 'video', file: true })} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Смотреть видео' }))
+    expect(await screen.findByText(/больше 50/)).toBeInTheDocument()
+  })
+
+  it('shows a sticker and names a document', () => {
+    render(<MessageMedia m={msg({ type: 'sticker', file: true })} />)
+    expect(screen.getByRole('img', { name: 'Стикер' })).toHaveAttribute('src', URL_7)
+    render(<MessageMedia m={msg({ type: 'document', file: true, fileName: 'счёт.pdf' })} />)
+    expect(screen.getByRole('button', { name: 'счёт.pdf' })).toBeInTheDocument()
   })
 
   it('a voice message that cannot be loaded', async () => {

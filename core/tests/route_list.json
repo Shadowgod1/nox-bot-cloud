@@ -73,6 +73,10 @@
 ],
 [
 "post",
+"/api/conversations/{conversation_id}/presence"
+],
+[
+"post",
 "/api/conversations/{conversation_id}/send"
 ],
 [

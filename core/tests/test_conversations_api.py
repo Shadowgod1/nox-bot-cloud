@@ -61,6 +61,7 @@ ROUTES = [
     ("GET", "/api/conversations/1/messages"),
     ("GET", "/api/conversations/1/messages/1/media"),
     ("POST", "/api/conversations/1/send"),
+    ("POST", "/api/conversations/1/presence"),
     ("POST", "/api/conversations/1/takeover"),
     ("POST", "/api/conversations/1/release"),
     ("GET", "/api/events"),
@@ -76,7 +77,7 @@ async def test_requires_auth(client, method, path):
     assert r.json()["error"]["code"] == "unauthorized"
 
 
-@pytest.mark.parametrize("path", ["/api/conversations/1/send", "/api/conversations/1/takeover",
+@pytest.mark.parametrize("path", ["/api/conversations/1/send", "/api/conversations/1/presence", "/api/conversations/1/takeover",
                                   "/api/conversations/1/release", "/api/test-chat"])
 async def test_mutations_require_csrf(client, pool, path):
     await login(client)

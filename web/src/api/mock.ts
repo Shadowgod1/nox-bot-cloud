@@ -220,7 +220,7 @@ function publish(type: string, data: unknown) {
 }
 
 function addMessage(conversation_id: number, author: Message['author'], text: string): Message {
-  const msg: Message = { id: s.nextId++, conversation_id, direction: author === 'client' ? 'in' : 'out', author, text, media: null, created_at: new Date().toISOString() }
+  const msg: Message = { id: s.nextId++, conversation_id, direction: author === 'client' ? 'in' : 'out', author, text, media: null, created_at: new Date().toISOString(), status: author === 'client' ? null : 'sent' }
   s.messages.push(msg)
   publish('message.new', { conversation_id, message: { ...msg, evo_message_id: null } })
   return msg
@@ -447,6 +447,7 @@ on('POST', '/api/conversations/:id/send', (m, b) => {
   if (operatorRequests.has(`${id}:${requestId}`)) return json({ ok: true })
   operatorRequests.add(`${id}:${requestId}`)
   const msg = addMessage(id, 'operator', text)
+  mockClientReads(msg)
   Object.assign(c, { last_message_at: msg.created_at, status: 'paused', paused_until: new Date(Date.now() + s.bot.handover_pause_minutes * 60_000).toISOString() })
   publish('conversation.updated', { conversation: convRow(c) })
   return json({ ok: true })
@@ -493,6 +494,23 @@ on('DELETE', '/api/conversations/:id/client', (m) => {
   delete s.clients[id]
   return json(clientCard(id))
 })
+/** Like a real client: the message is delivered, read, reacted to, then an answer is typed. */
+function mockClientReads(msg: Message) {
+  const update = (patch: Partial<Message>) => {
+    Object.assign(msg, patch)
+    publish('message.updated', { conversation_id: msg.conversation_id, message: { ...msg, evo_message_id: null } })
+  }
+  const presence = (state: string) =>
+    publish('presence', { conversation_id: msg.conversation_id, state, last_seen_at: new Date().toISOString() })
+  setTimeout(() => update({ status: 'delivered' }), 1000)
+  setTimeout(() => update({ status: 'read' }), 2500)
+  setTimeout(() => update({ reactions: { client: '👍' } }), 3500)
+  setTimeout(() => presence('typing'), 4500)
+  setTimeout(() => presence('recording'), 12_000)
+  setTimeout(() => presence('offline'), 18_000)
+}
+on('POST', '/api/conversations/:id/presence', () => json({ state: 'online', last_seen_at: ago(5) }))
+
 on('POST', '/api/conversations/:id/takeover', setStatus('paused'))
 on('POST', '/api/conversations/:id/release', setStatus('active'))
 

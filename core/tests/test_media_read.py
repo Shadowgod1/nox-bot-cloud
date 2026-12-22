@@ -220,7 +220,7 @@ def test_parse_keeps_download_handle_without_thumbnail():
     doc = parse_upsert({"event": "messages.upsert", "data": {
         "key": {"remoteJid": CLIENT_JID, "fromMe": False, "id": "DOC1"},
         "message": {"documentMessage": {"mediaKey": "a2V5", "fileName": "a.pdf"}}}})
-    assert "wa" not in doc.media  # documents are not read
+    assert "wa" in doc.media  # the bot does not read documents, the admin panel opens them
 
 
 async def test_evolution_download_media():

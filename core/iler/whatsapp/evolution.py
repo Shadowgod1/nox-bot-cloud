@@ -20,7 +20,9 @@ log = logging.getLogger("iler.whatsapp")
 
 # MESSAGES_SET / CHATS_SET: the history WhatsApp passes to a freshly linked device; only the chat ids are
 # used (reply rule "only new contacts", iler.reply_rules).
-WEBHOOK_EVENTS = ["MESSAGES_UPSERT", "CONNECTION_UPDATE", "MESSAGES_SET", "CHATS_SET"]
+# MESSAGES_UPDATE: delivery ticks (iler.receipts); PRESENCE_UPDATE: online / typing (iler.presence).
+WEBHOOK_EVENTS = ["MESSAGES_UPSERT", "CONNECTION_UPDATE", "MESSAGES_SET", "CHATS_SET", "MESSAGES_UPDATE",
+                  "PRESENCE_UPDATE"]
 
 
 class EvolutionError(Exception):
@@ -131,6 +133,24 @@ class EvolutionGateway:
         except EvolutionError as e:
             log.warning("presence failed: %s", e)
 
+    async def set_online(self, online: bool) -> None:
+        await self._request("POST", f"/instance/setPresence/{self.instance}",
+                            json={"presence": "available" if online else "unavailable"})
+
+    async def subscribe_presence(self, jid: str) -> None:
+        # Evolution has no route for it, but sendPresence subscribes first; "paused" shows nothing to the client
+        await self._request("POST", f"/chat/sendPresence/{self.instance}",
+                            json={"number": jid, "presence": "paused", "delay": 1})
+
+    async def phone_jid(self, lid: str) -> str | None:
+        try:
+            r = await self._request("POST", f"/chat/findMessages/{self.instance}",
+                                    json={"where": {"key": {"remoteJid": lid}}, "offset": 1, "page": 1})
+            alt = str(r.json()["messages"]["records"][0]["key"].get("remoteJidAlt") or "")
+        except (EvolutionError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+            return None
+        return alt if alt.endswith("@s.whatsapp.net") else None
+
     async def _state_or_missing(self) -> str:
         r = await self._request("GET", f"/instance/connectionState/{self.instance}", ok404=True)
         if r.status_code == 404:
@@ -192,7 +212,7 @@ class EvolutionGateway:
         """Bytes and mime type of an incoming media message. ``handle`` is ``media["wa"]`` from
         ``parse``: the key and the media part, so Evolution downloads it without its own message store."""
         r = await self._request("POST", f"/chat/getBase64FromMediaMessage/{self.instance}",
-                                json={"message": handle, "convertToMp4": False}, timeout=60)
+                                json={"message": handle, "convertToMp4": False}, timeout=90)
         try:
             data = r.json()
             raw = base64.b64decode(data["base64"])

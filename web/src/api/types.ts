@@ -155,6 +155,18 @@ export interface Message {
   text: string
   media: Record<string, unknown> | unknown[] | null
   created_at: string
+  /** Our messages only; null when WhatsApp never confirmed the send. */
+  status?: 'sent' | 'delivered' | 'read' | 'error' | null
+  /** Emoji reactions: the client's and ours. */
+  reactions?: { client?: string; me?: string } | null
+}
+
+/** POST /api/conversations/{id}/presence and the SSE event `presence`. */
+export interface Presence {
+  /** null = nothing known yet */
+  state: 'online' | 'typing' | 'recording' | 'offline' | null
+  /** null = hidden by the client or never seen */
+  last_seen_at: string | null
 }
 
 /**
@@ -546,6 +558,8 @@ export type ConversationRow = Omit<Conversation, 'last_message'> & { created_at?
 /**
  * SSE payloads (GET /api/events):
  * - message.new: `{conversation_id, message}` (engine/store.py);
+ * - message.updated: same shape: a tick or a reaction of a stored message changed;
+ * - presence: online / typing of an open chat (iler/presence.py);
  * - conversation.updated: `{conversation: row}` (engine/store.py publishes every change); the flat
  *   Conversation shape is still accepted for compatibility with older cores;
  * - booking.updated: `{booking}`;
@@ -553,6 +567,8 @@ export type ConversationRow = Omit<Conversation, 'last_message'> & { created_at?
  */
 export type ServerEvent =
   | { type: 'message.new'; data: { conversation_id: number; message: Message & { evo_message_id?: string | null } } }
+  | { type: 'message.updated'; data: { conversation_id: number; message: Message & { evo_message_id?: string | null } } }
+  | { type: 'presence'; data: Presence & { conversation_id: number } }
   | { type: 'conversation.updated'; data: Conversation | { conversation: ConversationRow } }
   | { type: 'booking.updated'; data: { booking: Booking } }
   | { type: 'whatsapp.status'; data: WhatsAppStatus }

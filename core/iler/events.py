@@ -1,4 +1,5 @@
-"""In-process pub/sub for SSE. Event types: message.new, conversation.updated, booking.updated, whatsapp.status."""
+"""In-process pub/sub for SSE. Event types: message.new, conversation.updated, booking.updated, whatsapp.status,
+message.updated (tick or reaction of a stored message), presence (online / typing of an open chat)."""
 
 import asyncio
 from collections.abc import AsyncIterator

@@ -11,6 +11,7 @@ _WRAPPERS = ("ephemeralMessage", "viewOnceMessage", "viewOnceMessageV2", "viewOn
 _MEDIA = {
     "imageMessage": "image",
     "videoMessage": "video",
+    "ptvMessage": "video",  # a round video note
     "audioMessage": "audio",
     "documentMessage": "document",
     "stickerMessage": "sticker",
@@ -20,9 +21,9 @@ _MEDIA = {
     "contactsArrayMessage": "contact",
 }
 _IGNORED_SUFFIXES = ("@broadcast", "@newsletter")
-# media the bot reads itself (engine.media_read): the message is kept as ``media["wa"]`` so Evolution can
+# files the admin panel opens (and the bot reads: engine.media_read): the message is kept as ``media["wa"]`` so Evolution can
 # download it later (/chat/getBase64FromMediaMessage with the full message: no copy in Evolution's DB needed)
-DOWNLOADABLE = {"audio", "image"}
+DOWNLOADABLE = {"audio", "image", "video", "sticker", "document"}
 WA_HANDLE = "wa"
 _WA_DROP = ("jpegThumbnail", "waveform", "contextInfo", "thumbnailDirectPath", "thumbnailSha256",
             "thumbnailEncSha256", "scansSidecar", "scanLengths", "midQualityFileSha256")
