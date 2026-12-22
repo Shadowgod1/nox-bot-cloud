@@ -6,7 +6,8 @@ from datetime import datetime
 import pytest
 
 from iler import settings_store
-from iler.engine import prompt
+from iler.engine import prompt, store
+from iler.engine.bot_change import price_jump
 from iler.llm import router
 from iler.llm.base import SYSTEM_DYNAMIC_MARK, LlmError, LlmResponse
 from iler.settings_models import BotRule, BotSettings, ServiceItem
@@ -76,14 +77,16 @@ async def test_preview_shows_the_new_reply_and_saves_nothing_then_apply_and_undo
     before = await save()
     fake = llm({"understood": "Мониторы больше не берём.", "question": "Мониторы чините?", "clarify": "",
                 "actions": [{"type": "rule_add", "text": "Мониторы не ремонтируем"}]},
-               "Мониторы не ремонтируем.")
+               "Мониторы не ремонтируем.", "Привозите монитор.")
     r = await owner.post(URL + "/preview", headers=csrf(owner), json={"text": "  мы не ремонтируем мониторы "})
     assert r.status_code == 200, r.text
     p = r.json()
     assert p["understood"] and p["question"] == "Мониторы чините?" and p["reply"] == "Мониторы не ремонтируем."
+    assert p["before"] == "Привозите монитор."
     assert p["clarify"] == "" and p["coins"] > 0
     assert await current() == before  # nothing is saved
-    interpret, answer = fake.calls
+    interpret, answer, now = fake.calls
+    assert "Мониторы не ремонтируем" not in now[0][0].content
     assert interpret[1] == [] and "мы не ремонтируем мониторы" in interpret[0][1].content
     assert "- Мониторы не ремонтируем" in answer[0][0].content  # the sample is answered with the new rule
     assert answer[1]  # with the bot's usual tools
@@ -170,6 +173,73 @@ async def test_errors(owner, llm):
     r = await owner.post(URL + "/apply", headers=csrf(owner), json={"actions": [{"type": "rule_remove", "id": "gone"}]})
     assert r.status_code == 409 and r.json()["error"]["code"] == "change_conflict"
     r = await owner.post(URL + "/apply", headers=csrf(owner), json={"actions": [{"type": "rule_add", "text": "  "}]})
+    assert r.status_code == 409
+
+
+@pytest.mark.parametrize(("old", "new", "jump"), [
+    ("от 7 000 ₸", "700 ₸", -90), ("5000 ₸", "6500", 0), ("5000 ₸", "6501", 30), ("5 000–7 000 ₸", "5000–9900 ₸", 41),
+    ("7,5 тыс", "7500 ₸", 0), ("10.000 ₸", "10 000 ₸", 0), ("", "5000", 0), ("от … ₸", "5000", 0),
+    ("5000", "цену уточнит мастер", 0), ("5000", "0 ₸", -100), ("0", "5000", 0)])
+def test_price_jump(old, new, jump):
+    assert price_jump(old, new) == jump
+
+
+async def test_big_price_change_needs_confirmation(owner, llm):
+    await save(services=[ServiceItem(name="Чистка", price="от 7 000 ₸")])
+    llm({"understood": "ок", "actions": [{"type": "service_set", "name": "Чистка", "price": "700 ₸"}]})
+    p = (await owner.post(URL + "/preview", headers=csrf(owner), json={"text": "чистка 700"})).json()
+    assert p["actions"][0]["jump"] == -90
+    p["actions"][0]["jump"] = 0  # the server does not take the client's word for it
+    r = await owner.post(URL + "/apply", headers=csrf(owner), json={"actions": p["actions"]})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "price_not_confirmed"
+    assert (await current()).services[0].price == "от 7 000 ₸"
+    r = await owner.post(URL + "/apply", headers=csrf(owner), json={"actions": p["actions"], "prices_confirmed": True})
+    assert r.status_code == 200 and (await current()).services[0].price == "700 ₸"
+
+
+async def dialogue(*messages) -> list[int]:
+    conv = await store.upsert_conversation("77015550011@s.whatsapp.net", "77015550011", "Данияр", client_message=True)
+    ids = []
+    for author, text, media in messages:
+        row = await store.insert_message(conv["id"], "in" if author == "client" else "out", author, text, media=media)
+        ids.append(row["id"])
+    return ids
+
+
+async def test_correcting_a_reply_replays_the_same_dialogue(owner, llm, pool):
+    await save()
+    ids = await dialogue(("client", "Здравствуйте", None), ("bot", "Добрый день!", None),
+                         ("client", "Почините монитор? Мой номер +7 701 555 00 11", None),
+                         ("bot", "Да, привозите.", None), ("bot", "Когда удобно?", None),
+                         ("client", "Завтра", None), ("bot", "Хорошо", None))
+    fake = llm({"understood": "ок", "question": "лишнее", "actions": [
+        {"type": "rule_add", "text": "Мониторы не ремонтируем"}, {"type": "rule_add", "text": "Звонить на [PHONE_1]"}]},
+        "Мониторы не ремонтируем.")
+    count = await pool.fetchval("SELECT count(*) FROM messages")
+    r = await owner.post(URL + "/preview", headers=csrf(owner), json={"text": "мы их не чиним", "message_id": ids[4]})
+    assert r.status_code == 200, r.text
+    p = r.json()
+    assert p["before"] == "Да, привозите.\n\nКогда удобно?"  # the whole split reply, whichever part was chosen
+    assert p["reply"] == "Мониторы не ремонтируем."
+    assert [a["text"] for a in p["actions"]] == ["Мониторы не ремонтируем"]  # nothing of the client gets in
+    interpret, answer = fake.calls  # no second run: what it answered is known
+    asked = interpret[0][1].content
+    assert "Почините монитор?" in asked and "701 555" not in asked and "Завтра" not in asked
+    assert [m.role for m in answer[0]] == ["system", "user", "assistant", "user"]
+    assert "Почините монитор?" in answer[0][-1].content and "Мониторы не ремонтируем" in answer[0][0].content
+    assert await pool.fetchval("SELECT count(*) FROM messages") == count  # nothing is sent or stored
+
+
+async def test_only_answers_of_the_bot_can_be_corrected(owner, llm):
+    bot = await save(after_hours_message="Мы закрыты")
+    ids = await dialogue(("bot", "Ваша бронь подтверждена", None), ("client", "Спасибо", None), ("operator", "Ждём", None),
+                         ("client", "Вы тут?", None), ("bot", "Мы закрыты", None),
+                         ("client", "", {"type": "audio", "transcript_failed": "error"}), ("bot", bot.voice_message, None))
+    llm()
+    for i in (0, 1, 2, 4, 6):
+        r = await owner.post(URL + "/preview", headers=csrf(owner), json={"text": "не так", "message_id": ids[i]})
+        assert r.status_code == 409 and r.json()["error"]["code"] == "not_correctable", (i, r.text)
+    r = await owner.post(URL + "/preview", headers=csrf(owner), json={"text": "не так", "message_id": 999999})
     assert r.status_code == 409
 
 

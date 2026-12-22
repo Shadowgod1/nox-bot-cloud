@@ -1,29 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
-import { Check, Undo2, X } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { Undo2, X } from 'lucide-react'
 import { api } from '../../api/client'
-import type { BotChangeAction, BotChangePreview, BotChangeResult, BotRule, BotSettings, BotUndo } from '../../api/types'
+import type { BotChangePreview, BotChangeResult, BotRule, BotSettings, BotUndo } from '../../api/types'
 import { useLoad } from '../../hooks/useLoad'
+import { ChangeCard } from '../../components/ChangeCard'
 import { Button, Panel, Textarea } from '../../components/ui'
 import { toast } from '../../components/toast'
 
 const TEXT_MAX = 1000
 const EXAMPLES = ['Отвечай короче', 'В субботу работаем до 14:00', 'На жалобы сразу зови человека']
-
-/** "Правило: было -> стало", in the owner's words. */
-export function describeAction(a: BotChangeAction): { title: string; text: string; before: string } {
-  switch (a.type) {
-    case 'rule_add':
-      return { title: 'Новое правило', text: a.text, before: '' }
-    case 'rule_set':
-      return { title: 'Правило изменится', text: a.text, before: a.before }
-    case 'rule_remove':
-      return { title: 'Правило уберём', text: '', before: a.before }
-    case 'service_set':
-      return { title: 'Прайс', text: `${a.name}: ${a.price || 'цену уточнит администратор'}`, before: a.before }
-    case 'service_remove':
-      return { title: 'Уберём из прайса', text: '', before: a.name }
-  }
-}
 
 /**
  * The main block of the bot settings: the owner says what to change in one phrase, sees how the bot understood it and
@@ -34,13 +19,8 @@ export function BotChange({ bot, onBot }: { bot: BotSettings; onBot: (bot: BotSe
   const [text, setText] = useState('')
   const [preview, setPreview] = useState<BotChangePreview | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState<null | 'preview' | 'apply' | 'undo' | string>(null)
+  const [busy, setBusy] = useState<string | null>(null)
   const input = useRef<HTMLTextAreaElement>(null)
-  const result = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    if (preview) result.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
-  }, [preview])
 
   async function show(phrase: string) {
     const t = phrase.trim()
@@ -65,22 +45,6 @@ export function BotChange({ bot, onBot }: { bot: BotSettings; onBot: (bot: BotSe
   function accept(r: BotChangeResult) {
     onBot(r.bot)
     state.setData({ undo: r.undo })
-  }
-
-  async function apply() {
-    if (!preview) return
-    setBusy('apply')
-    setError(null)
-    try {
-      accept(await api.post<BotChangeResult>('/api/bot-changes/apply', { actions: preview.actions, summary: preview.understood }, { silent: true }))
-      setPreview(null)
-      setText('')
-      toast.success('Применено. Бот уже отвечает по-новому.')
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setBusy(null)
-    }
   }
 
   async function removeRule(rule: BotRule) {
@@ -177,65 +141,20 @@ export function BotChange({ bot, onBot }: { bot: BotSettings; onBot: (bot: BotSe
         </form>
 
         {preview && (
-          <div ref={result} aria-live="polite" className="mt-4 border-t border-line pt-4">
-            {preview.actions.length === 0 ? (
-              <>
-                <p className="max-w-[68ch] text-sm text-ink">{preview.clarify}</p>
-                <p className="mt-1 text-[13px] text-ink-2">Ничего не изменилось. Фразу выше можно дополнить и показать ещё раз.</p>
-              </>
-            ) : (
-              <div className="grid gap-5 lg:grid-cols-2">
-                <div className="min-w-0">
-                  <h3 className="text-sm font-semibold text-ink">Бот понял так</h3>
-                  {preview.understood && <p className="mt-1 text-sm text-ink-2">{preview.understood}</p>}
-                  <ul className="mt-3 flex flex-col gap-3">
-                    {preview.actions.map((a, i) => {
-                      const d = describeAction(a)
-                      return (
-                        <li key={i} className="text-sm break-words">
-                          <span className="block text-[13px] text-ink-2">{d.title}</span>
-                          {d.before && <del className="block text-ink-3">{d.before}</del>}
-                          {d.text && <span className="block text-ink">{d.text}</span>}
-                        </li>
-                      )
-                    })}
-                  </ul>
-                </div>
-                {preview.reply && (
-                  <div className="min-w-0">
-                    <h3 className="text-sm font-semibold text-ink">Как он теперь ответит</h3>
-                    <div className="mt-2 flex flex-col gap-2 rounded-[10px] bg-sunken p-3">
-                      <p className="max-w-[88%] self-start rounded-[12px] rounded-tl-[4px] border border-line bg-surface px-3.5 py-2 text-sm break-words whitespace-pre-wrap text-ink">
-                        <span className="sr-only">Клиент: </span>
-                        {preview.question}
-                      </p>
-                      <p className="max-w-[88%] self-end rounded-[12px] rounded-tr-[4px] bg-accent-soft px-3.5 py-2 text-sm break-words whitespace-pre-wrap text-ink">
-                        <span className="sr-only">Бот: </span>
-                        {preview.reply}
-                      </p>
-                      {preview.handed_over && <p className="self-end text-[13px] text-ink-2">и позовёт администратора</p>}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-            {preview.actions.length > 0 && (
-              <div className="mt-4 flex flex-wrap items-center gap-2">
-                <Button variant="primary" icon={<Check className="size-4" aria-hidden />} loading={busy === 'apply'} disabled={busy !== null} onClick={apply}>
-                  Применить
-                </Button>
-                <Button
-                  variant="ghost"
-                  disabled={busy !== null}
-                  onClick={() => {
-                    setPreview(null)
-                    input.current?.focus()
-                  }}
-                >
-                  Не так, уточню
-                </Button>
-              </div>
-            )}
+          <div aria-live="polite" className="mt-4 border-t border-line pt-4">
+            <ChangeCard
+              preview={preview}
+              onApplied={(r) => {
+                accept(r)
+                setPreview(null)
+                setText('')
+                toast.success('Применено. Бот уже отвечает по-новому.')
+              }}
+              onRefine={() => {
+                setPreview(null)
+                input.current?.focus()
+              }}
+            />
           </div>
         )}
 

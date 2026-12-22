@@ -141,21 +141,22 @@ async def _media_reply(conv, decision: media.MediaDecision, bot, turn_id: str) -
 
 async def run_turn(conversation_id: int | None, *, dry_run: bool = False,
                    history: list[ChatMessage] | None = None, phone: str = "",
-                   bot_override: BotSettings | None = None) -> TurnOutcome:
+                   bot_override: BotSettings | None = None, at: datetime | None = None) -> TurnOutcome:
     """Run one turn.
 
     Live (`dry_run=False`): history comes from the DB, admission rules apply, the reply is sent to WhatsApp.
     Dry run (test chat): `history` is used instead of the DB, admission is skipped, nothing is sent or
     written (tools get `ToolContext(dry_run=True)`); an `LlmError` propagates to the caller. Assistant
     messages of that history may carry the tool calls they made: the client card is built from them.
-    `bot_override` (dry run only) answers as the bot would with these unsaved settings.
+    `bot_override` (dry run only) answers as the bot would with these unsaved settings,
+    `at` (dry run only) as if it were that moment.
     """
     all_settings = await settings_store.load_all()
     if dry_run and bot_override is not None:
         all_settings = replace(all_settings, bot=bot_override)
     bot = all_settings.bot
     tz, tz_name = _tz(bot)
-    now = datetime.now(UTC)
+    now = at if dry_run and at is not None else datetime.now(UTC)
     now_local = now.astimezone(tz)
     conv = None
     client_name = ""

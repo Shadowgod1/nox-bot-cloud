@@ -546,20 +546,34 @@ on('GET', '/api/bot-changes', () => json({ undo: undoOut() }))
 on('POST', '/api/bot-changes/preview', async (_m, b) => {
   await sleep(1200)
   const text = String(b.text ?? '').trim()
-  const blank = { id: '', text: '', name: '', price: '', before: '' }
+  const blank = { id: '', text: '', name: '', price: '', before: '', jump: 0 }
   if (/лучше|нормально/i.test(text)) {
-    return json({ understood: '', actions: [], question: '', reply: '', handed_over: false, clarify: 'Что именно улучшить: длину ответов, тон или сведения о компании?', coins: 0.3 })
+    return json({ understood: '', actions: [], question: '', before: '', reply: '', handed_over: false, clarify: 'Что именно улучшить: длину ответов, тон или сведения о компании?', coins: 0.3 })
+  }
+  if (b.message_id) {
+    const m = s.messages.find((x) => x.id === Number(b.message_id))
+    return json({
+      understood: 'Буду отвечать так всем клиентам.', actions: [{ ...blank, type: 'rule_add', text }], question: '',
+      before: m?.text ?? '', reply: 'Здравствуйте! Это тот же ответ, но уже с вашей поправкой.', handed_over: false, clarify: '', coins: 0.8,
+    })
+  }
+  if (/чистка/i.test(text)) {
+    return json({
+      understood: 'Чистка будет стоить 700 ₸ вместо 7 000 ₸.', actions: [{ ...blank, type: 'service_set', name: 'Чистка', price: '700 ₸', before: '7 000 ₸', jump: -90 }],
+      question: 'Сколько стоит чистка?', before: 'Чистка стоит 7 000 ₸.', reply: 'Чистка стоит 700 ₸.', handed_over: false, clarify: '', coins: 0.8,
+    })
   }
   if (/монитор/i.test(text)) {
     return json({
       understood: 'Мониторы больше не берём, только ноутбуки и компьютеры.',
       actions: [{ ...blank, type: 'rule_add', text: 'Мониторы не ремонтируем, только ноутбуки и компьютеры' }],
       question: 'Здравствуйте, монитор не включается, почините?',
+      before: 'Здравствуйте! Привозите, посмотрим. Диагностика бесплатная.',
       reply: 'Здравствуйте! Мониторы не ремонтируем, только ноутбуки и компьютеры. Если нужна помощь с ними, напишите, что случилось.',
       handed_over: false, clarify: '', coins: 0.8,
     })
   }
-  return json({ understood: `Запомню: ${text}.`, actions: [{ ...blank, type: 'rule_add', text }], question: 'Здравствуйте, подскажите, пожалуйста', reply: 'Здравствуйте! Это пример ответа с новым правилом.', handed_over: false, clarify: '', coins: 0.8 })
+  return json({ understood: `Запомню: ${text}.`, actions: [{ ...blank, type: 'rule_add', text }], question: 'Здравствуйте, подскажите, пожалуйста', before: 'Здравствуйте! Чем помочь?', reply: 'Здравствуйте! Это пример ответа с новым правилом.', handed_over: false, clarify: '', coins: 0.8 })
 })
 on('POST', '/api/bot-changes/apply', (_m, b) => {
   botUndo = { summary: String(b.summary ?? ''), at: new Date().toISOString(), rules: s.bot.rules, services: s.bot.services }

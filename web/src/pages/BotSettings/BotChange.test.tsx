@@ -7,7 +7,7 @@ import { callsTo, jsonResponse, mockApi } from '../../test/utils'
 import type { BotSettings } from '../../api/types'
 
 const bot: BotSettings = { ...BOT, prompt: 'Чиним технику', rules: [{ id: 'r1', text: 'Пиши коротко' }] }
-const blank = { id: '', text: '', name: '', price: '', before: '' }
+const blank = { id: '', text: '', name: '', price: '', before: '', jump: 0 }
 const PREVIEW = {
   understood: 'Мониторы больше не берём.',
   actions: [
@@ -15,6 +15,7 @@ const PREVIEW = {
     { ...blank, type: 'service_set', name: 'Чистка', price: 'от 7 000 ₸', before: 'от 6 000 ₸' },
   ],
   question: 'Мониторы чините?',
+  before: 'Привозите монитор.',
   reply: 'Мониторы не ремонтируем.',
   handed_over: false,
   clarify: '',
@@ -46,7 +47,8 @@ describe('BotChange', () => {
     const user = userEvent.setup()
     const f = setup()
     await user.type(await screen.findByLabelText('Что поменять'), 'мы не ремонтируем мониторы{Enter}')
-    expect(await screen.findByText('Мониторы чините?')).toBeInTheDocument()
+    expect(await screen.findByText('«Мониторы чините?»')).toBeInTheDocument()
+    expect(screen.getByText('Привозите монитор.')).toBeInTheDocument()
     expect(screen.getByText('от 6 000 ₸')).toBeInTheDocument()
     expect(screen.getByText('Чистка: от 7 000 ₸')).toBeInTheDocument()
     expect(callsTo(f, 'POST', '/api/bot-changes/apply')).toHaveLength(0)
@@ -54,7 +56,7 @@ describe('BotChange', () => {
 
     await user.click(screen.getByRole('button', { name: 'Применить' }))
     expect(await rules().findByText('Мониторы не ремонтируем')).toBeInTheDocument()
-    expect(body(callsTo(f, 'POST', '/api/bot-changes/apply')[0])).toEqual({ actions: PREVIEW.actions, summary: PREVIEW.understood })
+    expect(body(callsTo(f, 'POST', '/api/bot-changes/apply')[0])).toEqual({ actions: PREVIEW.actions, summary: PREVIEW.understood, prices_confirmed: false })
     expect(screen.getByLabelText('Что поменять')).toHaveValue('')
 
     await user.click(screen.getByRole('button', { name: 'Отменить' }))
@@ -67,6 +69,21 @@ describe('BotChange', () => {
     await user.type(await screen.findByLabelText('Что поменять'), 'отвечай лучше{Enter}')
     expect(await screen.findByText('Что именно улучшить?')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Применить' })).not.toBeInTheDocument()
+  })
+
+  it('a big price change is applied only after the confirmation', async () => {
+    const user = userEvent.setup()
+    const actions = [{ ...blank, type: 'service_set', name: 'Чистка', price: '700 ₸', before: '7 000 ₸', jump: -90 }]
+    const f = setup({ 'POST /api/bot-changes/preview': { ...PREVIEW, actions } })
+    await user.type(await screen.findByLabelText('Что поменять'), 'чистка 700{Enter}')
+    expect(await screen.findByText(/ниже на 90%/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Применить' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('отметьте, что цена верная')
+    expect(callsTo(f, 'POST', '/api/bot-changes/apply')).toHaveLength(0)
+    await user.click(screen.getByRole('checkbox', { name: 'Всё верно, цена такая' }))
+    await user.click(screen.getByRole('button', { name: 'Применить' }))
+    await waitFor(() => expect(callsTo(f, 'POST', '/api/bot-changes/apply')).toHaveLength(1))
+    expect(body(callsTo(f, 'POST', '/api/bot-changes/apply')[0])).toMatchObject({ prices_confirmed: true })
   })
 
   it('drops the shown answer when the phrase is edited and shows errors in place', async () => {

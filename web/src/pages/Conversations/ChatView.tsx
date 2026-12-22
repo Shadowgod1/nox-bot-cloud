@@ -8,6 +8,7 @@ import { XL_QUERY, useMediaQuery } from '../../hooks/useMediaQuery'
 import { Button, EmptyState, ErrorState, Spinner, cx } from '../../components/ui'
 import { formatDateTime, formatTime, ru } from '../../i18n/ru'
 import { ClientPanel } from './ClientPanel'
+import { CorrectReply } from './CorrectReply'
 import { EmojiPicker } from './EmojiPicker'
 import { MessageMedia, hasFile } from './MessageMedia'
 import { StatusBadge } from './StatusBadge'
@@ -58,6 +59,7 @@ export function ChatView({ conversationId, conversation, onConversation }: Props
   // the message at most once even if the failed attempt actually reached WhatsApp.
   const pendingSend = useRef<{ conversationId: number; text: string; requestId: string } | null>(null)
   const [acting, setActing] = useState(false)
+  const [correcting, setCorrecting] = useState<number | null>(null)
   // The client panel: a third column on xl+ (open by default), a sheet over the chat below (opened on demand).
   const wide = useMediaQuery(XL_QUERY)
   const [showClient, setShowClient] = useState(wide)
@@ -248,6 +250,8 @@ export function ChatView({ conversationId, conversation, onConversation }: Props
                 const prev = messages[i - 1]
                 const newDay = !prev || dayKey(prev.created_at) !== dayKey(m.created_at)
                 const sameAuthor = prev && !newDay && prev.author === m.author
+                // a long reply is several messages: one button under the last of them
+                const endsBotReply = m.author === 'bot' && messages[i + 1]?.author !== 'bot'
                 return (
                   <div key={m.id} className="contents">
                     {newDay && (
@@ -256,6 +260,21 @@ export function ChatView({ conversationId, conversation, onConversation }: Props
                       </div>
                     )}
                     <MessageBubble m={m} showAuthor={!sameAuthor} />
+                    {endsBotReply &&
+                      (correcting === m.id ? (
+                        <CorrectReply messageId={m.id} onClose={() => setCorrecting(null)} />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            stickToBottom.current = false
+                            setCorrecting(m.id)
+                          }}
+                          className="-mt-0.5 self-end rounded px-1.5 py-0.5 text-[12px] text-ink-3 hover:text-ink hover:underline"
+                        >
+                          Ответить иначе
+                        </button>
+                      ))}
                   </div>
                 )
               })}

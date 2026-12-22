@@ -286,6 +286,8 @@ export interface BotChangeAction {
   price: string
   /** What it was before the change (shown only). */
   before: string
+  /** Price change in percent when it is suspiciously big (needs a confirmation), else 0. */
+  jump: number
 }
 
 export interface BotChangePreview {
@@ -293,6 +295,8 @@ export interface BotChangePreview {
   /** Empty = nothing to apply, see `clarify`. */
   actions: BotChangeAction[]
   question: string
+  /** What the bot answers now; for a corrected reply, what it did answer. */
+  before: string
   reply: string
   handed_over: boolean
   clarify: string
