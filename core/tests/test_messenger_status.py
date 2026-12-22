@@ -1,12 +1,16 @@
 """Ticks, reactions, presence and the files besides photos and voice (receipts, presence, conversations API)."""
 
 import asyncio
+import json
 
+import httpx
 import pytest
 from engine_fakes import CLIENT_JID, env  # noqa: F401
 from test_media_read import _stored, csrf, owner  # noqa: F401
 
 from iler import events, presence, receipts
+from iler.config import get_settings
+from iler.whatsapp.evolution import EvolutionGateway
 from iler.whatsapp.parse import parse_upsert
 
 HEADERS = {"apikey": "test-evo-key"}
@@ -119,6 +123,28 @@ async def test_open_chat_subscribes_once_and_goes_offline(env, owner, pool, monk
     await asyncio.sleep(0.5)
     assert env.gw.online == [True, False]
     assert (await owner.post("/api/conversations/999/presence", headers=csrf(owner))).status_code == 404
+
+
+async def test_open_chat_subscribes_by_hidden_id(env, owner, pool):
+    conv = await _conv(pool)
+    env.gw.lids[CLIENT_JID] = "555@lid"
+    await owner.post(f"/api/conversations/{conv}/presence", headers=csrf(owner))
+    await presence.wait_idle()
+    assert env.gw.subscribed == ["555@lid"]
+    assert await pool.fetchval("SELECT lid FROM conversations WHERE id = $1", conv) == "555@lid"
+
+
+async def test_gateway_other_jid():
+    def answer(request):
+        key = json.loads(request.content)["where"]["key"]
+        found = key in ({"remoteJid": "555@lid"}, {"remoteJidAlt": CLIENT_JID})
+        records = [{"key": {"remoteJid": "555@lid", "remoteJidAlt": CLIENT_JID}}] if found else []
+        return httpx.Response(200, json={"messages": {"records": records}})
+
+    gw = EvolutionGateway(get_settings(), transport=httpx.MockTransport(answer))
+    assert await gw.other_jid("555@lid") == CLIENT_JID and await gw.other_jid(CLIENT_JID) == "555@lid"
+    assert await gw.other_jid("777@lid") is None
+    await gw.aclose()
 
 
 async def test_presence_states(env, owner, pool):

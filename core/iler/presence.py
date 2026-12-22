@@ -5,6 +5,9 @@ subscribed to. An open chat therefore sends a beat (POST /api/conversations/{id}
 are online and subscribed, and IDLE_SECONDS after the last one we go offline again: an "available" linked
 device keeps the owner's phone from showing notifications.
 
+WhatsApp answers a subscription by the hidden id (...@lid) only: one by the phone number is accepted and stays
+silent (checked live, Baileys 7.0.0-rc.9). The id is learned from Evolution's messages and kept in the row.
+
 The live state is in memory (one worker); only ``last_seen_at`` is stored. A client who hides "last seen" or
 "online" in WhatsApp has none here.
 """
@@ -49,6 +52,15 @@ def state(conversation_id: int) -> str | None:
     return _state.get(conversation_id)
 
 
+async def _lid(conversation_id: int, jid: str) -> str | None:
+    from iler.whatsapp import get_gateway
+
+    lid = await get_pool().fetchval("SELECT lid FROM conversations WHERE id = $1", conversation_id)
+    if lid is None and (lid := await get_gateway().other_jid(jid)):
+        await get_pool().execute("UPDATE conversations SET lid = $2 WHERE id = $1", conversation_id, lid)
+    return lid
+
+
 async def _keep(conversation_id: int, jid: str) -> None:
     global _online_at
     from iler.whatsapp import get_gateway
@@ -61,7 +73,7 @@ async def _keep(conversation_id: int, jid: str) -> None:
                 await get_gateway().set_online(True)
                 _online_at = now
             if now - _subscribed.get(conversation_id, -SUBSCRIBE_EVERY) >= SUBSCRIBE_EVERY:
-                await get_gateway().subscribe_presence(jid)
+                await get_gateway().subscribe_presence(await _lid(conversation_id, jid) or jid)
                 _subscribed[conversation_id] = now
         except EvolutionError as e:
             log.info("presence of conversation %s not available: %s", conversation_id, type(e).__name__)
@@ -111,7 +123,7 @@ async def _conversation_id(jid: str) -> int | None:
         return found
     from iler.whatsapp import get_gateway
 
-    phone_jid = await get_gateway().phone_jid(jid)
+    phone_jid = await get_gateway().other_jid(jid)
     if phone_jid:
         found = await pool.fetchval("UPDATE conversations SET lid = $2 WHERE chat_jid = $1 RETURNING id", phone_jid, jid)
     if found is None:

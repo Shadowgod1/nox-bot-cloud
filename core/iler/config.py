@@ -4,7 +4,7 @@ from functools import lru_cache
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-VERSION = "0.4.19"
+VERSION = "0.4.20"
 
 
 class Settings(BaseSettings):

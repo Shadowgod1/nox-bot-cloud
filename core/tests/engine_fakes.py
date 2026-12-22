@@ -67,8 +67,8 @@ class FakeGateway:
     async def subscribe_presence(self, jid: str) -> None:
         self.subscribed.append(jid)
 
-    async def phone_jid(self, lid: str) -> str | None:
-        return self.lids.get(lid)
+    async def other_jid(self, jid: str) -> str | None:
+        return self.lids.get(jid)
 
     async def download_media(self, handle: dict) -> tuple[bytes, str]:
         msg_id = str((handle.get("key") or {}).get("id"))

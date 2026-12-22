@@ -142,14 +142,17 @@ class EvolutionGateway:
         await self._request("POST", f"/chat/sendPresence/{self.instance}",
                             json={"number": jid, "presence": "paused", "delay": 1})
 
-    async def phone_jid(self, lid: str) -> str | None:
+    async def other_jid(self, jid: str) -> str | None:
+        # Evolution keeps both ids in the key of a stored message: remoteJid is the @lid, remoteJidAlt the phone
+        by, take, server = (("remoteJid", "remoteJidAlt", "@s.whatsapp.net") if jid.endswith("@lid")
+                            else ("remoteJidAlt", "remoteJid", "@lid"))
         try:
             r = await self._request("POST", f"/chat/findMessages/{self.instance}",
-                                    json={"where": {"key": {"remoteJid": lid}}, "offset": 1, "page": 1})
-            alt = str(r.json()["messages"]["records"][0]["key"].get("remoteJidAlt") or "")
+                                    json={"where": {"key": {by: jid}}, "offset": 1, "page": 1})
+            other = str(r.json()["messages"]["records"][0]["key"].get(take) or "")
         except (EvolutionError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             return None
-        return alt if alt.endswith("@s.whatsapp.net") else None
+        return other if other.endswith(server) else None
 
     async def _state_or_missing(self) -> str:
         r = await self._request("GET", f"/instance/connectionState/{self.instance}", ok404=True)

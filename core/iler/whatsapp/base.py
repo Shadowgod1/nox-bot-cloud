@@ -40,7 +40,8 @@ class WhatsAppGateway(Protocol):
 
     async def subscribe_presence(self, jid: str) -> None: ...  # ask for online / typing of a chat
 
-    async def phone_jid(self, lid: str) -> str | None: ...  # ...@s.whatsapp.net of a hidden ...@lid id
+    # the other id of a person: ...@lid (hidden) of ...@s.whatsapp.net and back; None when not known
+    async def other_jid(self, jid: str) -> str | None: ...
 
     # file of an incoming media message: (bytes, mime) from the message's download handle
     async def download_media(self, handle: dict) -> tuple[bytes, str]: ...
