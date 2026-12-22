@@ -8,6 +8,7 @@ import { XL_QUERY, useMediaQuery } from '../../hooks/useMediaQuery'
 import { Button, EmptyState, ErrorState, Spinner, cx } from '../../components/ui'
 import { formatDateTime, formatTime, ru } from '../../i18n/ru'
 import { ClientPanel } from './ClientPanel'
+import { MessageMedia, hasFile } from './MessageMedia'
 import { StatusBadge } from './StatusBadge'
 import { conversationTitle, normalizeMessageEvent, realName } from './normalize'
 
@@ -326,6 +327,7 @@ function MessageBubble({ m, showAuthor }: { m: Message; showAuthor: boolean }) {
             {note.note && <span>· {note.note}</span>}
           </span>
         )}
+        {note && hasFile(m) && <MessageMedia m={m} />}
         {note?.transcript && <span className="block italic">«{note.transcript}»</span>}
         {m.text || (!note && <span className="text-ink-3 italic">вложение</span>)}
         <span className="tabular ml-2 inline-block translate-y-0.5 text-[11px] text-ink-3">{formatTime(m.created_at)}</span>

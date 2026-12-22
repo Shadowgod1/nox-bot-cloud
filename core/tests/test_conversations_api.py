@@ -59,6 +59,7 @@ def fake_engine_module(monkeypatch, name: str, **attrs) -> types.ModuleType:
 ROUTES = [
     ("GET", "/api/conversations"),
     ("GET", "/api/conversations/1/messages"),
+    ("GET", "/api/conversations/1/messages/1/media"),
     ("POST", "/api/conversations/1/send"),
     ("POST", "/api/conversations/1/takeover"),
     ("POST", "/api/conversations/1/release"),

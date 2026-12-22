@@ -316,3 +316,40 @@ def test_providers_pass_images():
     parts = contents[0].parts
     assert parts[0].inline_data.mime_type == "image/png" and parts[0].inline_data.data == b"PNG"
     assert parts[-1].text == "что это?"
+
+
+async def _stored(pool, kind: str, msg_id: str, **extra) -> tuple[int, int]:
+    conv = await pool.fetchval(
+        "INSERT INTO conversations(chat_jid, phone) VALUES ($1, '77010000001')"
+        " ON CONFLICT (chat_jid) DO UPDATE SET phone = EXCLUDED.phone RETURNING id", CLIENT_JID)
+    media = {**_media_msg(kind, msg_id).media, **extra}
+    return conv, await pool.fetchval(
+        "INSERT INTO messages(conversation_id, direction, author, text, media) VALUES ($1, 'in', 'client', '', $2)"
+        " RETURNING id", conv, media)
+
+
+async def test_admin_opens_photo_and_voice(env, owner, pool):
+    conv, photo = await _stored(pool, "image", "P1")
+    _, voice = await _stored(pool, "audio", "V1")
+    env.gw.media = {"P1": (JPEG, "image/jpeg"), "V1": (b"OggS-voice", "application/octet-stream")}
+    items = (await owner.get(f"/api/conversations/{conv}/messages")).json()["items"]
+    assert all(m["media"]["file"] is True and "wa" not in m["media"] for m in items)
+    r = await owner.get(f"/api/conversations/{conv}/messages/{photo}/media")
+    assert r.status_code == 200 and r.content == JPEG and r.headers["content-type"] == "image/jpeg"
+    assert r.headers["cache-control"].startswith("private") and r.headers["x-content-type-options"] == "nosniff"
+    r = await owner.get(f"/api/conversations/{conv}/messages/{voice}/media")  # type from the message itself
+    assert r.status_code == 200 and r.content == b"OggS-voice" and r.headers["content-type"] == "audio/ogg"
+
+
+async def test_admin_media_refusals(env, owner, pool):
+    conv, expired = await _stored(pool, "image", "GONE")
+    _, html = await _stored(pool, "image", "HTML", mimetype="text/html")
+    _, svg = await _stored(pool, "image", "SVG", mimetype="image/svg+xml")
+    env.gw.media = {"HTML": (b"<script>", "text/html"), "SVG": (b"<svg/>", "image/svg+xml")}
+    for mid in (expired, html, svg):
+        r = await owner.get(f"/api/conversations/{conv}/messages/{mid}/media")
+        assert r.status_code == 503 and r.json()["error"]["code"] == "media_unavailable"
+    plain = await pool.fetchval("INSERT INTO messages(conversation_id, direction, author, text)"
+                                " VALUES ($1, 'in', 'client', 'x') RETURNING id", conv)
+    for path in (f"{conv}/messages/{plain}", f"{conv + 1}/messages/{expired}"):  # no file / another chat
+        assert (await owner.get(f"/api/conversations/{path}/media")).status_code == 404

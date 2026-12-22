@@ -6,12 +6,13 @@ Pagination is cursor-based and stable under inserts:
 - messages are returned newest first; the cursor is the id of the oldest message on the previous page.
 """
 
+import asyncio
 import logging
 import re
 from datetime import datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, Field, field_validator
 
 from iler.auth.deps import User, audit, csrf_protect, current_user
@@ -25,6 +26,14 @@ router = APIRouter(tags=["conversations"])
 Status = Literal["active", "paused", "needs_operator", "closed"]
 MAX_LIMIT = 100
 DEFAULT_LIMIT = 30
+
+# What a client sent is served from the admin panel's own origin: only passive types, never HTML or SVG.
+MEDIA_MIMES = {
+    "image": {"image/jpeg", "image/png", "image/webp", "image/gif"},
+    "audio": {"audio/ogg", "audio/opus", "audio/mpeg", "audio/mp4", "audio/aac", "audio/amr", "audio/wav",
+              "audio/webm", "audio/x-m4a"},
+}
+_media_slots = asyncio.Semaphore(3)  # a chat full of photos must not flood Evolution
 
 # Sort key: last_message_at as epoch microseconds; conversations without messages sort last (0).
 _SORT_KEY = "coalesce((extract(epoch FROM c.last_message_at) * 1000000)::bigint, 0)"
@@ -200,6 +209,35 @@ async def list_messages(
         "items": [{**dict(r), "media": store.public_media(r["media"])} for r in page],
         "next_cursor": str(page[-1]["id"]) if len(rows) > limit else None,
     }
+
+
+@router.get("/api/conversations/{conversation_id}/messages/{message_id}/media", response_class=Response)
+async def message_media(conversation_id: int, message_id: int, _user: User = Depends(current_user)):
+    """The photo or voice message itself. Files are not stored: each request downloads it from WhatsApp, which
+    keeps media for a limited time, so an old one answers 503 media_unavailable."""
+    media = await get_pool().fetchval(
+        "SELECT media FROM messages WHERE id = $1 AND conversation_id = $2", message_id, conversation_id,
+    )
+    handle = media.get("wa") if isinstance(media, dict) else None
+    allowed = MEDIA_MIMES.get(str(media.get("type"))) if isinstance(media, dict) else None
+    if not isinstance(handle, dict) or not allowed:
+        raise ApiError(404, "not_found", "No file for this message")
+    from iler.whatsapp import get_gateway
+    from iler.whatsapp.evolution import EvolutionError
+
+    try:
+        async with _media_slots:
+            data, mime = await get_gateway().download_media(handle)
+    except EvolutionError as e:
+        log.warning("message %s: media not downloaded: %s (%s)", message_id, type(e).__name__, e.status)
+        raise ApiError(503, "media_unavailable", "WhatsApp did not return the file") from None
+    if mime not in allowed:
+        mime = str(media.get("mimetype") or "").split(";", 1)[0].strip().lower()
+    if not data or mime not in allowed:
+        raise ApiError(503, "media_unavailable", "Unsupported file")
+    return Response(data, media_type=mime, headers={
+        "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": "inline"})
 
 
 @router.post("/api/conversations/{conversation_id}/send", response_model=OkOut)

@@ -19,9 +19,13 @@ def conv_dict(row) -> dict:
 
 
 def public_media(media):
-    """Message media as the admin UI sees it: without the WhatsApp download handle (media keys)."""
+    """Message media as the admin UI sees it: without the WhatsApp download handle (media keys), with
+    ``file: true`` when the file can be asked for (GET .../messages/{id}/media)."""
     if isinstance(media, dict) and "wa" in media:
-        return {k: v for k, v in media.items() if k != "wa"}
+        out = {k: v for k, v in media.items() if k != "wa"}
+        if isinstance(media["wa"], dict):
+            out["file"] = True
+        return out
     return media
 
 
