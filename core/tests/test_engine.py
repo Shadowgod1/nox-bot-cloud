@@ -7,6 +7,7 @@ from engine_fakes import ADMIN_GROUP, ADMIN_JID, ADMIN_PHONE, CLIENT_JID, env, m
 
 from iler import events, inbound
 from iler.engine import admission, handler, turn
+from iler.llm import router
 from iler.llm.base import ChatMessage, LlmError, LlmResponse
 from iler.llm.fake import FakeLLM
 from iler.settings_models import DayHours, NotifySettings, WeeklyHours
@@ -216,6 +217,25 @@ async def test_split_marker_sends_multiple_parts_with_presence(env):
         ("composing", len("Здравствуйте!") * 40),
         ("composing", min(len("Свободно 5 мест в общем зале.") * 40, 4000)),
     ]
+
+
+@pytest.mark.parametrize("raw, sent", [
+    ("[изображение] На фото экран входа.", ["На фото экран входа."]),
+    ("[Изображение]: окно активации", ["окно активации"]),
+    ("[Служебное: заявка ещё не создана]\n\nСпасибо, Ольга.", ["Спасибо, Ольга."]),
+    ("Спасибо!\n\n[Ответ клиенту]\n\nОформляю.", ["Спасибо!", "Оформляю."]),
+    ("Спасибо![SPLIT][system] Оформляю.", ["Спасибо!", "Оформляю."]),
+    ("[изображение]", [router.STUB_REPLY]),
+    # not labels: left as they are
+    ("Цена [уточняется] завтра", ["Цена [уточняется] завтра"]),
+    ("[1] чистка\n[2] ремонт", ["[1] чистка\n[2] ремонт"]),
+    ("[Наш сайт](https://example.com)", ["[Наш сайт](https://example.com)"]),
+])
+async def test_service_labels_never_reach_the_client(env, raw, sent):
+    env.llm = FakeLLM(default=raw)
+    await handler.handle_incoming(make_msg("Что на фото?"))
+    await env.idle()
+    assert env.gw.texts(CLIENT_JID) == sent
 
 
 async def test_admin_messages_routed_to_admin_handler(env, pool):

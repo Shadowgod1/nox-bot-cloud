@@ -1,6 +1,7 @@
 """One bot turn: admission -> prompt -> PII mask -> LLM with tools -> restore -> send (spec 5.1 steps 4-8)."""
 
 import logging
+import re
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -20,6 +21,9 @@ log = logging.getLogger("iler.engine.turn")
 HANDOVER_TOOL = "handover_to_operator"
 HANDOVER_REPLY = "Передаю ваш вопрос администратору, он скоро ответит."
 AFTER_HOURS_REPEAT = timedelta(hours=12)  # the after-hours text goes to a conversation at most this often
+# a service label at the start of a line, copied from the history or made up by the model ("[изображение] ...",
+# "[Ответ клиенту] ..."); not [SPLIT], masked tokens like [PHONE_1], "[1]" or a link "[x](...)"
+_LABEL = re.compile(r"(^|\n|\[SPLIT\])[ \t]*\[(?!SPLIT\]|[A-Z]+_\d+\])(?=[^\[\]\n]*[^\W\d_])[^\[\]\n]{2,80}\](?!\()[ \t]*:?\s*")
 NO_COINS_PAUSE_MINUTES = 24 * 60  # coins used up: minimum operator pause of the conversation
 
 
@@ -252,8 +256,8 @@ async def run_turn(conversation_id: int | None, *, dry_run: bool = False,
 
     tool_calls = [{**c, "args": masker.restore_obj(c["args"])} for c in result.tool_calls]
     handed_over = any(c["name"] == HANDOVER_TOOL and not c["error"] for c in tool_calls)
-    text = masker.restore(result.text).strip()
-    if handed_over and (not text or text == router.STUB_REPLY):
+    text = _LABEL.sub(r"\1", masker.restore(result.text)).strip() or router.STUB_REPLY
+    if handed_over and text == router.STUB_REPLY:
         text = HANDOVER_REPLY  # the model handed over without a word to the client
     parts = sender.split_reply(text)
     requests = list(getattr(result, "requests", []) or [])

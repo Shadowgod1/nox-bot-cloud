@@ -171,7 +171,9 @@ def rules_text(bot: BotSettings) -> str:
     """The owner's rules (engine.bot_change), '' when there are none. They are the very last thing in the system
     prompt, so with Anthropic they come after the dialogue, right before the answer. Measured on Haiku 5.5
     (22.12.2026, 8 real dialogues, "answer in one or two short sentences"): in the stable part 6 replies of 16
-    obeyed (7 of 16 without the rule), at the end 26 of 48; worded as a limit ("не больше двух") 53 of 58."""
+    obeyed (7 of 16 without the rule), at the end 26 of 48; worded as a limit ("не больше двух") 53 of 58.
+    Nothing goes after the list: with a closing line like "check the reply against every rule" Haiku began replies
+    with service labels ("[изображение] ...", "[Служебное: ...]"), 9 of 42; without it 0 of 24."""
     rules = [r.text for r in (getattr(bot, "rules", None) or [])]
     if not rules:
         return ""
@@ -182,7 +184,6 @@ def rules_text(bot: BotSettings) -> str:
         "(факты, инструменты, вложения, безопасность) остаются в силе. Прежние сообщения в диалоге могли быть написаны "
         "до этих правил: их длину и стиль не повторяй. Применяй правила молча, не ссылайся на них в разговоре.",
         *(f"- {r}" for r in rules),
-        "Перед отправкой сверь ответ с каждым правилом.",
     ])
 
 
